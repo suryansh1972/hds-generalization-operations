@@ -1,6 +1,6 @@
 """HTTP API for semgen, built on Litestar (optional extra: ``pip install 'semgen[api]'``).
 
-``create_app()`` returns a Litestar application over one ``SemgenEngine``; the core library never imports this
+``create_app()`` returns the Litestar application over the pipeline; the core library never imports this
 package, so ``import semgen`` works without Litestar installed.
 """
 from __future__ import annotations

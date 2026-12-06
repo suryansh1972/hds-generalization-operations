@@ -1,0 +1,212 @@
+{
+  "_comment": "Declared motif policy (final six-stage pipeline). Identifiers of terminologies, source rules and enrichment categories only; no disease, phenotype or drug list. Its sha256 is recorded in every run header.",
+  "version": "motif-policy-3",
+  "condition_classes": {
+    "_about": "UMLS Semantic Network roots (MRSTY TUIs, descendants via SRSTRE1 isa) and SNOMED CT semantic tags that classify a recorded Condition from the record's own codes.",
+    "disease_tui_roots": [
+      "T046",
+      "T190",
+      "T037"
+    ],
+    "symptom_tuis": [
+      "T184"
+    ],
+    "finding_tuis": [
+      "T033"
+    ],
+    "disease_tags": [
+      "disorder"
+    ],
+    "finding_tags": [
+      "finding"
+    ],
+    "situation_tags": [
+      "situation"
+    ]
+  },
+  "disease_typing": {
+    "_about": "Evidence that a KG node is a disease. Open Targets therapeutic areas that do not denote a disease are excluded.",
+    "positive_id_prefixes": [
+      "MONDO_",
+      "Orphanet_"
+    ],
+    "positive_xref_prefixes": [
+      "MONDO:"
+    ],
+    "negative_id_prefixes": [
+      "OBA_"
+    ],
+    "non_disease_therapeutic_areas": [
+      "EFO_0001444",
+      "EFO_0000651"
+    ]
+  },
+  "phenotype_relation": {
+    "_about": "R1: OptimusKG DIS-PHE rows that may support a motif (semgen.annotation outcomes).",
+    "qualifying_applicability": [
+      "applicable",
+      "source_mapped"
+    ],
+    "hpo_descendant_matching": true
+  },
+  "indication_relation": {
+    "_about": "R2: an OptimusKG DRG-DIS INDICATION qualifies only through a source's own approved-indication evidence: DrugCentral's own INDICATION assertion (label indications), or an Open Targets (ChEMBL) INDICATION at clinical phase 4 that cites a regulatory label reference. Trial-only or ATC-only phase-4 rows do not qualify.",
+    "drugcentral_source": "DRUG_CENTRAL",
+    "open_targets_source": "OPEN_TARGETS",
+    "open_targets_approved_phase": 4,
+    "regulatory_label_reference_patterns": {
+      "dailymed_setid": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "ema_epar": "^EMEA/H/C/",
+      "fda_label": "^label/[0-9]{4}/"
+    }
+  },
+  "medrt_relation": {
+    "_about": "R3: UMLS MED-RT relationship attributes (MRREL.RELA) between a drug ingredient and a disease.",
+    "sab": "MED-RT",
+    "relas": [
+      "may_treat",
+      "may_prevent"
+    ],
+    "contraindication_relas": [
+      "contraindicated_with_disease"
+    ]
+  },
+  "broader_parent_relation": {
+    "_about": "R7: an approved indication or MED-RT may_treat / may_prevent stated for a disease concept that SNOMED CT RF2 itself states is a DIRECT is-a parent of the recorded disease. Qualifies as broader support (labelled, never an exact indication or a statement about this patient) unless the drug is contraindicated for the recorded disease itself. For an indication the parent is the knowledge graph's DIS-DIS parent of the accepted node, verified against SNOMED CT; a disease with no node of its own is never resolved to its parent for qualification (contextual only).",
+    "contraindication_relation": "CONTRAINDICATION",
+    "anatomical_grouping": {
+      "_about": "A parent that SNOMED CT sufficiently defines by these attributes alone names a body site, not a clinical condition; nothing stated about it is transferred (contextual).",
+      "attributes": [
+        "363698007"
+      ]
+    },
+    "etiology": {
+      "_about": "When the recorded disease's SNOMED CT definition names a causative agent of one of these semantic tags that the parent does not state, the parent's drug statements cover other causes too and are not transferred (contextual).",
+      "attribute": "246075003",
+      "semantic_tags": [
+        "organism"
+      ]
+    }
+  },
+  "ingredient_modification": {
+    "_about": "A salt, ester or other modification with no drug node of its own may use its single base substance's evidence, unless the knowledge graph distinguishes other forms of that base.",
+    "attribute": "738774007"
+  },
+  "hpo_equivalent_reading": {
+    "_about": "R8: an out-of-range Observation whose HDS HPO reading names exactly one UMLS concept that is the recorded disease's own record concept. Qualifies only when a SNOMED CT definition (of the disease or of that concept) states an interpretation in the direction of the Observation's bucket and none states the opposite."
+  },
+  "snomed_disease_disease": {
+    "_about": "R4: SNOMED CT defining attribute types between two recorded diseases (exact concept only).",
+    "attributes": {
+      "42752001": "due_to",
+      "47429007": "associated_with",
+      "255234002": "after"
+    }
+  },
+  "snomed_procedure": {
+    "_about": "R5: SNOMED CT attribute linking a recorded procedure to the disease it is focused on.",
+    "attributes": {
+      "363702006": "has_focus"
+    }
+  },
+  "snomed_measurement": {
+    "_about": "R6: a recorded disease whose SNOMED CT definition interprets an observable, in the same relationship group as its interpretation, related to a recorded Observation whose HDS SNOMED CT reading has the same observable and an interpretation agreeing with the Observation's normative bucket. Exact observable qualifies; an observable that is a descendant of the disease's is contextual.",
+    "interprets": "363714003",
+    "has_interpretation": "363713009",
+    "bucket_interpretations": {
+      "above_reference_interval": [
+        "281302008",
+        "35105006"
+      ],
+      "below_reference_interval": [
+        "281300000",
+        "1250004"
+      ]
+    }
+  },
+  "snomed_causative_agent": {
+    "_about": "Contextual only: the disease's SNOMED CT definition names a recorded medication ingredient as its causative agent (exact concept). A recorded medication is never read as a confirmed cause.",
+    "attribute": "246075003"
+  },
+  "hpo_frequency_classes": {
+    "_about": "HPO frequency subontology (HP:0040279 Frequency) terms and their published percentage ranges, used only for phenotype attribute retention.",
+    "HP:0040280": {
+      "name": "Obligate",
+      "lo": 100,
+      "hi": 100
+    },
+    "HP:0040281": {
+      "name": "Very frequent",
+      "lo": 80,
+      "hi": 99
+    },
+    "HP:0040282": {
+      "name": "Frequent",
+      "lo": 30,
+      "hi": 79
+    },
+    "HP:0040283": {
+      "name": "Occasional",
+      "lo": 5,
+      "hi": 29
+    },
+    "HP:0040284": {
+      "name": "Very rare",
+      "lo": 1,
+      "hi": 4
+    },
+    "HP:0040285": {
+      "name": "Excluded",
+      "lo": 0,
+      "hi": 0
+    }
+  },
+  "enrichment": {
+    "_about": "Stage 5: direct, typed OptimusKG rows from every mapped patient-grounded member (each recorded disease, each recorded medication's drug node, each recorded phenotype), one hop, never expanded further. Every added node is context; no edge links it to the patient. A concept already in the motif is connected, not duplicated.",
+    "disease_phenotypes": {
+      "edge": "DIS-PHE PHENOTYPE_PRESENT",
+      "exclude_applicability": [
+        "rejected"
+      ],
+      "exclude_hpo_branch": "HP_0000005",
+      "why": "negated / zero-frequency rows state absence; mode-of-inheritance terms are curation metadata, not phenotypes"
+    },
+    "disease_parents": {
+      "edge": "DIS-DIS PARENT (from = parent)",
+      "children": "not used: narrower diseases the patient is not recorded to have"
+    },
+    "disease_indicated_drugs": {
+      "edge": "DRG-DIS INDICATION",
+      "rule": "indication_relation (approved indications only); contraindication, off-label and trial-phase rows not used"
+    },
+    "disease_genes": {
+      "edge": "DIS-GEN ASSOCIATED_WITH",
+      "corroborating_source": "DISGENET",
+      "why": "Open Targets alone associates a median of ~900 genes with each common anchor disease of the MIMIC demo; rows a second independent source (DisGeNET) asserts as well are used, the others counted"
+    },
+    "disease_exposures": {
+      "edge": "EXP-DIS LINKED_TO (CTD)"
+    },
+    "drug_targets": {
+      "edge": "DRG-GEN (every relation)",
+      "from": "KG drug node of a recorded medication ingredient"
+    },
+    "pharmacokinetic_relations": [
+      "ENZYME",
+      "TRANSPORTER",
+      "CARRIER"
+    ],
+    "active_phenotype_applicability": [
+      "applicable",
+      "source_mapped"
+    ],
+    "unrecorded_endpoint_reference": {
+      "_about": "Rows that touch no concept of the record are listed as reference context (not in the graph) when they are weak or negative: investigational indications and contraindications. Every row that touches a recorded member is an edge, whatever its class.",
+      "investigational_indication": "investigational_use_only",
+      "contraindication": "contraindication_to_a_concept_not_in_the_record"
+    },
+    "shared_genes": {
+      "_about": "A gene is placed in the graph only when it is associated (corroborated by a second source) with at least one recorded disease of the motif and is also a pharmacodynamic target of a recorded medication or a gene of a recorded phenotype: G(d) intersect (G(m) union G(p))."
+    }
+  }
+}

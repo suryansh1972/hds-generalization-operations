@@ -1,456 +1,228 @@
 # semgen
 
-**semgen makes clinical patterns more general, and proves every step.**
-
-You give it a small graph describing a kind of patient (a *motif*), for example *"a patient with type 2 diabetes,
-taking metformin, with an eGFR of 42"*. semgen produces every version of that pattern that is **provably more
-general**, using SNOMED CT as the concept hierarchy:
-
-```
-type 2 diabetes  ──►  diabetes mellitus  ──►  …          concept lift along SNOMED CT IS-A
-eGFR 42          ──►  eGFR below reference interval      bucketing against a pinned reference range
-dated facts      ──►  undated facts                      deleting constraints the cohort allows
-```
-
-The results form a **lattice**: the original pattern at the root, broader patterns above it, and every edge one
-generalization step with its evidence. Each candidate is checked by an independent proof that it matches every
-patient the original matches, so nothing unproven reaches the output. The same input always gives byte-identical
-output.
-
-Use it as a **command-line tool**, a **Python library**, or an **HTTP API**.
-
-> All clinical configuration is **DRAFT, not clinically approved**. semgen generates and checks patterns; it does
-> no support counting, utility scoring or disclosure control.
-
----
-
-## Contents
-
-1. [Requirements](#1-requirements)
-2. [Setup](#2-setup)
-3. [Quick start](#3-quick-start)
-4. [Writing input motifs](#4-writing-input-motifs)
-5. [Command line](#5-command-line)
-6. [Python library](#6-python-library)
-7. [HTTP API](#7-http-api)
-8. [Adding custom operators](#8-adding-custom-operators)
-9. [Settings reference](#9-settings-reference)
-10. [Running the tests](#10-running-the-tests)
-11. [Troubleshooting](#11-troubleshooting)
-
----
-
-## 1. Requirements
-
-| | |
-|---|---|
-| Python | 3.12 or newer |
-| SNOMED CT | an **International Edition RF2 release** (licensed, see [step 2.2](#22-get-a-snomed-ct-release)) |
-| Disk / memory | room for the unzipped release plus a cache of a few hundred MB; enough RAM to hold a full release |
-| Optional | [uv](https://docs.astral.sh/uv/), recommended for development |
-
-## 2. Setup
-
-### 2.1 Install semgen
-
-```bash
-git clone https://github.com/suryansh1972/hds-generalization-operations.git
-cd hds-generalization-operations
-```
-
-Then pick one:
-
-```bash
-# A) with uv (recommended): creates .venv with everything, including the API and test tools
-uv sync --group dev
-source .venv/bin/activate
-
-# B) with pip
-python -m venv .venv && source .venv/bin/activate
-pip install .            # library + `semgen` command
-pip install ".[api]"     # ... plus the HTTP API (Litestar, uvicorn)
-```
-
-Check that it worked:
-
-```bash
-semgen --help
-```
-
-### 2.2 Get a SNOMED CT release
-
-semgen needs a SNOMED CT **International Edition RF2** release. It is licensed data, so it is **not** included in
-this repository.
-
-1. Get a licence and download the release from [SNOMED International MLDS](https://mlds.ihtsdotools.org/) or your
-   country's National Release Centre (free in member countries).
-2. Unzip it anywhere **outside** this repository, for example
-   `~/data/SnomedCT_InternationalRF2_PRODUCTION_20260201T120000Z/`.
-
-semgen reads the `Snapshot/Terminology` files and the MRCM refsets in `Snapshot/Refset/Metadata`.
-
-### 2.3 Tell semgen where the release is
-
-Copy the example settings file and set the path:
-
-```bash
-cp .env.example .env
-```
-
-```bash
-# .env
-SEMGEN_RF2_DIR=~/data/SnomedCT_InternationalRF2_PRODUCTION_20260201T120000Z
-```
-
-Load it into your shell. semgen reads environment variables; it does not read `.env` by itself:
-
-```bash
-set -a; source .env; set +a
-```
-
-`SEMGEN_RF2_DIR` may point at the release folder, its `Snapshot` folder, or `Snapshot/Terminology`. You can also
-pass `--rf2 PATH` to any command instead.
-
-### 2.4 Optional evidence files
-
-Two operators need extra reference data. Without it they **block** (and report why); everything else still works.
-
-| Variable | File | Enables |
-|---|---|---|
-| `SEMGEN_UCUM_ESSENCE` | `ucum-essence.xml` (UCUM essence 1.9) | merging repeated lab results (unit validation) |
-| `SEMGEN_MAYO_DB` | Mayo `refrange.sqlite` | bucketing values against reference ranges |
-| `SEMGEN_MAYO_TEST_MAP` | reviewed Mayo test-map CSV | mapping lab tests to Mayo ranges |
-
-Each file is pinned by SHA-256 in the config, so a different version is rejected with a clear error.
-
-### 2.5 First run
-
-The first command that loads the release parses it and caches the result in `~/.cache/semgen`. This is slow once;
-later runs start quickly.
-
-```bash
-semgen lift 44054006          # explore the generalizations of "Type 2 diabetes mellitus"
-```
-
-If this prints JSON, setup is complete.
-
-## 3. Quick start
-
-Generalize the four example motifs that ship with the repository:
-
-```bash
-semgen run --motifs data/motifs/synthetic_motifs.json --out runs/example --max-depth-budget 2
-```
-
-semgen prints one line per motif:
-
-```
-M1 depth=all candidates=… edges=… blocked=… status=…
-```
-
-Each motif then has a folder `runs/example/<motif_id>/`:
-
-| File | What's in it |
-|---|---|
-| `candidates.jsonl` | every generalized pattern: `hash`, `depth` (steps from the original), the pattern itself |
-| `edges.jsonl` | every step `parent → child`: what changed and the evidence for it |
-| `blocked.jsonl` | every step that was **not** allowed, and why (e.g. `carries_value`, `mayo_unavailable`) |
-| `termination.json` | whether the search finished (`exhausted`) or stopped at a budget (`budget_limited`) |
-| `run_header.json` | provenance: SNOMED CT release, config and data hashes, budget, semgen version |
-
-`exhausted` means every generalization was found. `budget_limited` means the search stopped at your budget and more
-may exist.
-
-## 4. Writing input motifs
-
-A motif is JSON: one **patient** node `P`, clinical nodes connected to it, and one node marked as the **anchor**
-(the condition the pattern is about).
-
-```json
-{
-  "motif_id": "DM1",
-  "anchor": "n1",
-  "nodes": [
-    {"id": "P",  "type": "Patient",    "role": "patient"},
-    {"id": "n1", "type": "Disorder",   "code": "44054006",  "polarity": "present", "role": "anchor"},
-    {"id": "n2", "type": "Disorder",   "code": "46635009",  "polarity": "absent",  "role": "modifier"},
-    {"id": "n3", "type": "Substance",  "code": "372567009", "polarity": "present", "role": "exposure"},
-    {"id": "n4", "type": "Observable", "code": "80274001",  "polarity": "present", "role": "outcome",
-     "value": {"interval": [42, 42], "unit": "mL/min/{1.73_m2}"}}
-  ],
-  "edges": [
-    {"s": "P",  "t": "n1", "rel": "has_condition",     "prov": "asserted"},
-    {"s": "P",  "t": "n2", "rel": "has_condition",     "prov": "asserted"},
-    {"s": "P",  "t": "n3", "rel": "administered_drug", "prov": "asserted"},
-    {"s": "P",  "t": "n4", "rel": "has_measurement",   "prov": "asserted"},
-    {"s": "n3", "t": "n4", "rel": "followed_by",       "prov": "asserted",
-     "time": {"window": [180, 180], "unit": "d"}}
-  ]
-}
-```
-
-| Field | Meaning |
-|---|---|
-| `code` | a SNOMED CT concept id; or leave it out and give `label` as the exact FSN, and semgen looks the code up |
-| `polarity` | `present`, or `absent` for "the patient does **not** have this" (absent facts are never changed) |
-| `role` | `patient`, `anchor`, `exposure`, `outcome`, `modifier`, or `context` (knowledge-graph enrichment, never generalized) |
-| `value` | a measurement `{"interval": [lo, hi], "unit": "..."}`; a point value has `lo == hi` |
-| `attrs`, `dates` | extra constraints, e.g. `{"age_at_dx": {"interval": [67, 67], "unit": "a"}}`, `{"onset": "2020-01-01"}` |
-| `prov` (edges) | `asserted` (a clinical fact) or `context` (a knowledge-graph link, with an optional `bpn_score`) |
-
-A file can hold **one motif**, a **list** of motifs, `{"motifs": [...]}`, or **bundles**: several motifs of the same
-patient combined with `"semantics": "all"` (AND) or `"any"` (OR). Every motif of a bundle shares the patient: a
-patient graph has exactly one Patient fact, and each motif's `P` node is matched at that same fact (so an AND bundle is
-never satisfied by different motifs matching different patients).
-
-```json
-{"bundles": [{
-  "bundle_id": "B1", "semantics": "all", "anchor_motif": "DM1",
-  "subject": {"sex": "female", "age_days": 20000},
-  "cohort_definition": {"id": "c1", "version": "1", "source": "study protocol",
-                        "constraints": [{"motif": "DM1", "target": "n4", "field": "value",
-                                         "necessity": "relaxable"}]},
-  "motifs": [ {"motif_id": "DM1", "...": "..."}, {"motif_id": "DM2", "...": "..."} ]
-}]}
-```
-
-- `subject` is needed for sex- or age-specific reference ranges.
-- `cohort_definition` says which constraints may be **deleted** (`relaxable`) and which must stay (`required`).
-  Fields are `value`, `attrs.<name>` or `dates.<name>`. Anything not declared is never deleted.
-
-Check a file before running it:
-
-```bash
-semgen validate --motifs my_motifs.json
-```
-
-## 5. Command line
-
-```bash
-semgen run          --motifs FILE --out DIR [budget options] [--depth N] [--progress]
-semgen validate     --motifs FILE
-semgen lift CODE    [--parent CODE] [--max-transitions N]
-semgen floor-report --motifs FILE [--out report.tsv]
-semgen serve        [--host 127.0.0.1] [--port 8000]
-```
-
-Every command accepts `--rf2 PATH` and `--config PATH` (defaults: `SEMGEN_RF2_DIR` and the packaged config).
-`python -m semgen …` works the same way.
-
-### `run`: generalize motifs
-
-Without a budget the search is unbounded, and large motifs can take a long time. Set one:
-
-| Option | Effect |
-|---|---|
-| `--max-depth-budget N` | do not expand beyond N steps from the original (the most useful one) |
-| `--max-states N` | store at most N patterns |
-| `--time-budget SECONDS` | stop after this long (the output is then not byte-reproducible) |
-| `--depth N` | only **write** candidates up to depth N (does not limit the search) |
-| `--progress` | stream candidates to `progress.jsonl` while running |
-
-### `lift`: inspect one SNOMED CT concept
-
-```bash
-semgen lift 44054006                    # every allowed ancestor, every rule decision, where each branch stops
-semgen lift 44054006 --parent 73211009  # one step only, with the rules' evidence and an independent re-check
-```
-
-### `floor-report`
-
-A TSV of every concept-lift decision for the concepts in your motifs, for review.
-
-**Exit codes:** `0` ok · `1` bad input, config or missing data · `2` wrong command-line usage · `3` internal
-invariant violated (please report it).
-
-## 6. Python library
-
-```python
-from semgen import Budget, SemgenEngine
-
-# Load once. Reads the SEMGEN_* variables; or pass rf2_dir=..., config_path=...
-engine = SemgenEngine.from_settings()
-
-motif = {...}                                   # a motif dict as in section 4 (or a list / bundle file's content)
-
-engine.parse(motif)                             # validate; raises MotifError with a clear message
-result = engine.generalize(motif, Budget(max_depth=2))
-
-result.status                                   # "exhausted" or "budget_limited"
-result.summary()                                # {"candidates": ..., "edges": ..., "blocked": ..., ...}
-data = result.to_json()                         # candidates, edges, blocked steps, termination, run header
-result.write("runs/")                           # the same files `semgen run` writes
-
-for row in data["candidates"]:
-    print(row["depth"], row["hash"])
-```
-
-Other operations:
-
-```python
-engine.verify(specific_motif, general_motif)    # is general_motif provably more general? -> {"ok": ..., "reason": ...}
-engine.check_lift("44054006", "73211009")       # one concept step with its evidence
-engine.inspect_lift("44054006")                 # all allowed ancestors of a concept
-engine.concept("44054006")                      # active? name? parents?
-engine.provenance()                             # release, config hashes, operators in use
-```
-
-`Budget(max_states=..., max_depth=..., seconds=...)`: any limit you leave out is unbounded. One engine can be shared
-by many threads, so build it once when your application starts.
-
-## 7. HTTP API
-
-Install the `api` extra (`pip install ".[api]"`; `uv sync --group dev` already includes it), then start the server:
-
-```bash
-semgen serve --port 8000
-```
-
-The server starts at once and loads SNOMED CT in the background. `GET /ready` returns `200` when it is ready.
-Interactive docs: **http://localhost:8000/schema/swagger**.
-
-### Example session
-
-```bash
-# 1. wait until ready
-curl -s localhost:8000/ready
-
-# 2. validate input
-curl -s localhost:8000/v1/validate -H 'content-type: application/json' \
-     -d "{\"input\": $(cat my_motif.json)}"
-
-# 3. generalize, waiting up to 30 s for the answer
-curl -s 'localhost:8000/v1/generalize?wait=30' -H 'content-type: application/json' \
-     -d "{\"input\": $(cat my_motif.json), \"budget\": {\"max_depth\": 2}}"
-#    -> {"job_id": "3f2c…", "status": "succeeded", "summary": {...}}
-
-# 4. fetch the full result (optionally only up to a depth)
-curl -s localhost:8000/v1/jobs/<job_id>/result
-curl -s 'localhost:8000/v1/jobs/<job_id>/result?depth=1'
-
-# 5. inspect a concept
-curl -s localhost:8000/v1/concepts/44054006/lift
-```
-
-Without `?wait`, `/v1/generalize` answers `202` with a `job_id` straight away; poll `GET /v1/jobs/<job_id>` until
-`status` is `succeeded` or `failed`.
-
-### Endpoints
-
-| Method and path | What it does |
-|---|---|
-| `GET /health` | the server is up |
-| `GET /ready` | `200` when SNOMED CT is loaded; `503` while loading or if loading failed (with the error) |
-| `POST /v1/validate` | validate motifs or bundles: `{"input": ...}` |
-| `POST /v1/generalize` | start a run: `{"input": <one motif or bundle>, "budget": {...}, "climb": true}` |
-| `GET /v1/jobs` · `GET /v1/jobs/<id>` | all jobs / one job's status and summary |
-| `GET /v1/jobs/<id>/result` | the full lattice; `?depth=N` to filter |
-| `POST /v1/verify` | `{"specific": ..., "general": ...}`: is `general` provably more general? |
-| `GET /v1/concepts/<code>` | concept details |
-| `GET /v1/concepts/<code>/lift` | all allowed generalizations of a concept |
-| `GET /v1/concepts/<code>/lift/<parent>` | one step with its evidence |
-| `GET /v1/config` · `GET /v1/provenance` | active configuration, limits, data hashes |
-
-### Good to know
-
-- **Every API run has a budget.** Requests are capped at the server limits (default 20 000 states and 120 s); a
-  request without a budget gets those limits.
-- **Results are kept in memory** until the server restarts (beyond 100 finished jobs, the oldest are dropped).
-- **There is no authentication.** Run it on a trusted network or behind your own gateway.
-- **To embed the app** in your own ASGI server:
-
-  ```python
-  from semgen.api import ApiLimits, create_app
-
-  app = create_app(limits=ApiLimits(max_states=50_000, seconds=300, workers=2))
-  # then: uvicorn mymodule:app
-  ```
-
-## 8. Adding custom operators
-
-An *operator* proposes generalization steps. You can add your own without changing semgen: write a function
-`(motif, ctx) -> OperatorResult` and add it to the engine's operator set.
-
-```python
-from semgen import ChangeRecord, Move, OperatorResult
-
-def widen_point_values(motif, ctx):
-    """Replace a point value v by the interval [0.9 v, 1.1 v] (a hypothetical example operator)."""
-    moves = []
-    for n in sorted(motif.nodes, key=lambda n: n.id):
-        v = n.value
-        if n.polarity == "present" and v is not None and v.lo is not None and v.lo == v.hi and v.lo > 0:
-            wide = v.model_copy(update={"lo": v.lo * 0.9, "hi": v.hi * 1.1})
-            child = motif.replace_node(n.model_copy(update={"value": wide}))
-            moves.append(Move(child, ChangeRecord("widen_point_values", n.id, "value",
-                                                  v.to_json(), wide.to_json(), {"factor": 0.1})))
-    return OperatorResult(moves)
-
-ops = engine.operators.with_operator(widen_point_values)        # or .with_operator(op, before="attribute_deletion")
-custom = engine.with_operators(ops)                             # same loaded release, new operator set
-```
-
-```python
-custom.generalize(motif, Budget(max_depth=2))
-engine.with_operators(engine.operators.only("concept_lift"))    # run only some built-in operators
-engine.operators.names                                          # what is in the set
-```
-
-**Safety:** every step from any operator, yours included, is still checked by the policy guard and the independent
-proof. A step that is not provably more general raises an error instead of entering the results.
-
-Built-in operators: `concept_lift`, `normative_bucketing`, `attribute_deletion` and `attribute_aggregation`
-(per motif), and `motif_deletion` (per bundle).
-
-## 9. Settings reference
-
-| Variable | Required | Default | Purpose |
+Knowledge-enriched clinical patient motifs from MIMIC-IV FHIR, followed by attribute removal. Research POC: motifs are
+research candidates supported by external knowledge and terminology, not clinically validated findings.
+
+A **motif** is one patient's connected clinical subgraph anchored by a recorded disease, or by a small **disease group**:
+the anchor disease, the recorded diseases that SNOMED CT relates to it (subtype of / the same concept as / due to / after /
+associated with, across the patient's whole history; each with every recorded occurrence), the recorded attributes linked to any of them by a qualifying typed
+relation (the patient-grounded core), and typed OptimusKG knowledge about **every** mapped member (external context, never
+a patient finding). A patient has zero, one or many motifs, which may overlap; there is no primary motif, no ranking and no
+limit.
+
+## The pipeline (one production path: `semgen.pipeline.run_construct`)
+
+| # | Stage | Module | What it does |
 |---|---|---|---|
-| `SEMGEN_RF2_DIR` | **yes** (or `--rf2`) | none | SNOMED CT RF2 release folder |
-| `SEMGEN_CACHE_DIR` | no | `~/.cache/semgen` | where the parsed release is cached |
-| `SEMGEN_CONFIG` | no | the packaged config | an alternative generalization config YAML |
-| `SEMGEN_UCUM_ESSENCE` | no | none | UCUM essence file (lab-result merging) |
-| `SEMGEN_MAYO_DB` | no | none | Mayo reference-range database (value bucketing) |
-| `SEMGEN_MAYO_TEST_MAP` | no | none | Mayo test-map CSV |
+| 1 | Longitudinal patient graph | `fhir` | Raw FHIR bundle (source of truth) + HDS coded overlay → one longitudinal `Record` per patient: Conditions, Observations, medications, procedures, encounters/stays, times, codes, values, units, ranges, provenance. HDS codings and derived findings stay a separate derived layer. |
+| 2 | Normative bucketing | `bucketing` (over `refrange`) | Below / within / above the laboratory's own reference interval; unitless value + unitless range allowed; nothing guessed or converted. Every numeric Observation gets a status: `bucketed`, `ineligible_observation_type`, `reference_source_unavailable`, `missing_laboratory_range`, `unsupported_measurement`. |
+| 3 | Terminology reconciliation | `terminology`, `umls` | Condition class from the record's own codes; disease, phenotype and ingredient resolution. Cross-reference conflicts compare nodes of the same kind only. A disease the HDS reading does not resolve is resolved independently: one unambiguous UMLS concept, exactly one disease-typed KG node stating it; a cross-reference to a **descendant** of that node is a narrower association, any other is a contradiction. A salt / ester without a drug node may use its SNOMED `Is modification of` base, unless the graph distinguishes forms of that base. |
+| 4 | Motif identification | `relations`, `grouping`, `identification` | Every recorded disease is a candidate. Typed relations to the patient's other attributes, each `qualifying`, `contextual`, `rejected` or `unresolved` with its reason. Candidate status: `qualified`, `contextual_only` or `isolated`. Qualifying disease-disease records give directed dependencies; `grouping.plan` makes the motifs. |
+| 5 | Knowledge-enriched construction | `construction`, `enrichment`, `knowledge` | One motif per plan: the patient-grounded core plus one hop of typed OptimusKG context from every mapped member (diseases, medications, phenotypes), connecting members the motif already has. |
+| 6 | Attribute removal | `retention` | `attribute_retained` true / false / null with a reason for every attribute (grounded and context); the complete motif is kept and a reduced projection excludes `false`. |
 
-In Python you can pass the same settings explicitly:
+Then `report.summary` (every count names its unit) and `export` (deterministic files).
+
+### Qualifying and contextual relations (`src/semgen/resources/motif_policy.json`, sha256 in every run header)
+
+| | Relation | Qualifies when | Otherwise |
+|---|---|---|---|
+| R1 | OptimusKG `PHENOTYPE_PRESENT` | row `applicable` / `source_mapped`, not negated; observed phenotype equals the row's or is an HPO descendant; measurement phenotypes need an outside-range bucket | contextual / unresolved rows, rejected (negated) |
+| R2 | OptimusKG `INDICATION` | DrugCentral's own indication, or Open Targets phase 4 citing a regulatory label | contextual (trial phase, off-label), rejected (contraindication, other combination's label) |
+| R3 | UMLS MED-RT `may_treat` / `may_prevent` | per ingredient concept (or its permitted base) | |
+| R4 | SNOMED CT `due to` / `associated with` / `after` | between two recorded diseases, exact concept | contextual when the value only subsumes the other disease |
+| R5 | SNOMED CT `has focus` | a recorded procedure focused on the disease or an ancestor | |
+| R6 | SNOMED CT `interprets` + `has interpretation` | same observable, same relationship group, interpretation agreeing with the bucket | contextual for a descendant observable |
+| R7 | **broader support**: approved indication or MED-RT of a SNOMED CT **direct is-a parent** (labelled `*_broader_parent`, evidence class `broader_external`) | no ingredient contraindicated for the disease itself; the parent is not a pure anatomical grouping; the disease names no causative organism the parent lacks. Indications additionally need the parent to be the KG parent of the disease's node | contextual or rejected, with the reason |
+| R8 | HPO reading naming the disease's own concept | one unambiguous concept; a SNOMED definition states a direction agreeing with the bucket, none the opposite | contextual (unverifiable) / rejected |
+| — | indication of a SNOMED parent's node, for a disease with **no node of its own** | never | contextual |
+| — | SNOMED CT `causative agent` to a recorded drug | never | contextual |
+
+ICD classification hierarchies are never read as is-a. No multi-hop paths, no co-occurrence evidence, no ranking.
+
+### Disease grouping (`semgen.grouping`)
+
+Evidence is only a relation between two **recorded** diseases of the patient's **whole longitudinal history** that a qualifying
+record states. The grouping is semantic, not an episode statement: every diagnosis keeps its own stays, times and codes, and each
+link records whether its two diagnoses share a stay (`temporal`: `same_stay` / `different_stays` / `unknown`); different admissions
+are never claimed to be one episode.
+
+| Category | Record | Anchor / roles | Qualifies when |
+|---|---|---|---|
+| equivalence | `SNOMED_same_concept`: one concept under two keys | KG key first; no roles | both recorded |
+| subtype | `SNOMED_is_a`: any ancestor of the inferred hierarchy | the **more specific** disease | both recorded |
+| dependency | `SNOMED_due_to` (causal) | the cause | the dependent is not recorded only before its cause |
+| temporal | `SNOMED_after` (not read as causation) | the earlier-defined value | the dependent is not recorded only before it |
+| association | `SNOMED_associated_with` | no causal roles; structural order only | both recorded (order assigns nothing) |
+
+Records that do not qualify (due-to / after recorded in the wrong order, a value that only subsumes the other disease) stay
+**contextual** with their reason and appear as `possible_links` (shown, never merged). A subtype / equivalence group with no
+patient-grounded support in any member and no explicit dependency is not a pattern (the records are demoted). Audited and **not**
+used: OptimusKG has no disease-disease clinical relation (`DIS-DIS` is only `PARENT`, a hierarchy); UMLS offers classification /
+mapping relations and undirected associations; MIMIC FHIR has no Condition-to-Condition reference. A shared drug, phenotype, gene,
+encounter or common ancestor never groups diseases; no transitive closure.
+
+1. every recorded disease is a candidate; a related disease need not qualify on its own;
+2. a candidate is a **pattern anchor** when it anchors a link, or has qualifying patient-grounded support of its own;
+3. an anchor's motif holds the anchor, the diseases linked to it with it as anchor, and the attributes that qualify for any of
+   them, each still attached to the disease its relation names (a broader diagnosis's drug or phenotype is never transferred to a
+   more specific one);
+4. a disease that is a related member of a motif that already holds its whole group has no motif of its own; otherwise membership
+   may overlap. Every diagnosis fact and code of every group disease is kept.
+
+### Medication normalization
+
+One medication attribute per **canonical ingredient set** (UMLS concept of each SNOMED substance, else the code). Salts,
+esters, diluent mixtures and combinations are different sets. Every product representation (codes, text) and every
+event (order / administration / dispense / statement, dose, route, dosage wording, status, time) is kept under it.
+
+### Enrichment (stage 5, `semgen.enrichment`)
+
+Direct, typed OptimusKG rows, one hop, never expanded further, never linked to the patient, never changing qualification. Seeds are
+**all** mapped members: each disease of the group, each recorded medication's drug node, each recorded phenotype. Every row is
+retrieved, then **conditioned on the patient's record**; a row is an active edge / node, or **reference knowledge** (kept with its
+reason, class and seed). A concept the motif already has is connected, not duplicated.
+
+| Priority | A retrieved row is active when | `basis` |
+|---|---|---|
+| 1 | its far end is a member of the motif, or a concept recorded anywhere in the patient's graph (other motif, other stay). A disease node counts as recorded when it is the recorded disease's node **or states the same verified UMLS concept**. Interactions: see below | `member`, `recorded_elsewhere`, `member_interaction`, `recorded_interaction_overlapping_exposure` |
+| 2 | the far end x is reached by ≥ 2 distinct clinical members `S(x)` (ingredient sets, phenotypes, diseases; duplicate rows and product variants do not count) | `shared_by_members` |
+| 3 | informative single-member context: applicable disease-phenotype rows, hierarchy parents, an approved indication of a broader (ancestor) disease of a recorded disease | `informative_single_member`, `broader_indication_of_a_recorded_disease` |
+
+Everything else is reference with a reason (`indicated_drug_not_recorded`, `alternative_indication_without_patient_relevance`,
+`phenotype_association_not_shared`, `phenotype_not_recorded`, `drug_not_recorded`, `exposure_without_specific_patient_evidence`,
+`exposure_overlap_not_established`, `exposure_known_not_to_overlap`, `interaction_partner_not_recorded`, investigational /
+contraindicated rows touching nothing recorded ...). Rows touching a recorded concept carry its timing (`temporal`). A recorded medication's other indication does not say why
+it was given; a recorded interaction does not say that an adverse event occurred. **Shared genes** are unchanged:
+`G(d) ∩ (G(m) ∪ G(p))` over every seed. No recursion, no top-k, no threshold. External context never qualifies a motif and never asserts a
+patient fact.
+
+**Drug-drug interactions** (`DRG-DRG`, DrugBank text and source kept, undirected as released; never an observed event):
+(A) both drugs members of the motif: kept as knowledge, with the recorded exposure state; (B) one member, the other recorded
+elsewhere: active only when recorded **administrations** overlap, else reference; (C) a partner the patient has no record of:
+reference (counted per seed drug). Exposure (`semgen.exposure`) is read from `MedicationAdministration` only (orders, dispenses and
+statements are not exposure): `overlap` when a recorded administration coincides with, or lies inside the recorded period of, one of
+the other drug; `non_overlapping` when every pair is known apart (different admissions, or disjoint periods); `unknown` otherwise
+(no administration, an undated record, or points in one admission whose duration is not recorded). No duration, washout or window is
+assumed.
+
+### Attribute removal (stage 6)
+
+The complete motif is never changed; `attribute_retained` is `true`, `false` or `null`, every decision with a reason, and the reduced
+projection excludes `false`. Two kinds of exclusion are kept apart (`retention_kind`):
+
+- **semantic redundancy** (needs a retained stand-in, `merged_into`; its edges, relation records and knowledge rows move there):
+  definitional categorical labels, exact duplicates of a grounded member or of the disease, a broader context concept of a retained
+  specific one (HPO, or a parent disease SNOMED CT confirms), review decisions. Recorded patient findings are never removed for being
+  frequent.
+- **contextual relevance** (no stand-in; it stays in the complete motif and the reference knowledge), read from what enrichment stored:
+  retained when it touches a recorded concept (`relationship_with_recorded_concept`, `applicable_recorded_interaction`), is shared by
+  ≥ 2 members (`shared_external_evidence`), is a shared gene (`shared_biological_evidence`), is a disease phenotype with an obligate /
+  very frequent / frequent frequency (`informative_disease_phenotype`), hierarchy of a recorded concept, or an applicable alternative
+  indication; excluded as `unrecorded_interaction_partner`, `insufficient_patient_relevance` (occasional / very rare phenotype) or
+  `generic_external_knowledge`; pending (`null`) as `sources_conflict`, `investigational_use_only` or
+  `insufficient_evidence_for_decision`.
+
+An external concept is never excluded merely for being absent from the record; every group disease is kept; the reduced motif
+stays connected and qualifies through a remaining attribute or a link between retained diseases. No reduction target is applied.
+
+## Install
+
+```bash
+pip install semgen                 # core library + CLI (Python >= 3.12; pydantic, polars)
+pip install 'semgen[api]'          # + the HTTP API (Litestar, uvicorn)
+# from a checkout:  uv sync   (or  pip install -e '.[api]')
+```
+
+## What you need
+
+| Input | Required | Used for |
+|---|---|---|
+| raw FHIR bundles `<patient>.json.gz` (`--fhir-raw`) | yes | the patient graph (source of truth) |
+| HDS coded build (`--fhir-coded`) | recommended | coded terminology overlay (a separate derived layer) |
+| OptimusKG release (`--optimuskg`) | for relations and enrichment | typed phenotype / drug / disease / gene knowledge |
+| UMLS index (`--umls-index`, built once) | for drug relations | terminology and MED-RT |
+| SNOMED CT RF2 release (`--rf2`, licensed) | for grouping and definitions | hierarchy, due-to / is-a / measurement definitions |
+
+A source that is not configured makes its relations or enrichment *unavailable* and says so in the run header; it is never read as
+"no relation". Locations come from flags, the `SEMGEN_*` variables (see `.env.example`) or `Settings(...)`.
+
+## Quick start: get the motifs
+
+**Python** (`semgen.find_motifs` runs the whole pipeline):
 
 ```python
-from semgen import SemgenEngine, Settings
+import semgen
 
-engine = SemgenEngine.from_settings(Settings(rf2_dir="/data/snomed", cache_dir="/tmp/semgen-cache"))
+motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="optimuskg/3.2",
+                            umls_index="umls-index/", rf2="SnomedCT_InternationalRF2_.../",
+                            patients=["MIMIC-00017"])          # default: every bundle; unset sources read SEMGEN_*
+for motif in motifs.motifs():                                  # one per qualified disease group, never ranked
+    print(motif.patient_id, [d["label"] for d in motif.diseases], len(motif.members), "members")
+    reduced = motifs.reduced(motif)                            # the attribute-removal projection (a dict)
+motifs.report["motifs"]                                        # coverage counts, every one with its unit
+motifs.write("out/")                                           # the files below
+run = semgen.load_run("out/")                                  # read them back as plain dicts, no knowledge sources needed
 ```
 
-**Never commit** SNOMED CT files, caches, reference databases or patient data. `.gitignore` already excludes them.
-
-## 10. Running the tests
+**Command line**
 
 ```bash
-uv run pytest                    # everything that can run on this machine
-uv run pytest -m "not snomed"    # synthetic data only: fast, no SNOMED CT needed (this is what CI runs)
-uv run pytest -rs                # also show why tests were skipped
+semgen umls-index --umls-dir DIR_WITH_NLM_FILES --optimuskg OPTIMUSKG_DIR --out UMLS_INDEX     # once (~90 s)
+semgen construct --fhir-raw RAW --fhir-coded CODED --optimuskg OPTIMUSKG_DIR --umls-index UMLS_INDEX \
+                 --rf2 SNOMED_RF2 --out OUT [--patient ID]... [--retention-reviews FILE]
 ```
 
-Tests that need the real SNOMED CT release run only when `SEMGEN_RF2_DIR` is set; otherwise they are skipped.
+**HTTP API** (`pip install 'semgen[api]'`): `semgen serve [--host 127.0.0.1] [--port 8000]`; `GET /health`, `GET /ready`,
+`GET /v1/config`, `POST /v1/construct` (body `{"patients": [...] | null, "retention_reviews": [...] | null}`, loopback only),
+`GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result`.
 
-Lint, type check and build:
+**Explorer UI**: `demo-ui/` (`npm install && npm run dev`) draws a run's motifs as graphs; see `demo-ui/README.md`.
+
+### Output files (deterministic, all-or-nothing)
+
+`run_header.json` (versions, policy sha256, sources, input digests), `patients.jsonl`, `candidates.jsonl` (every recorded disease
+with its qualification status), `diagnoses.jsonl`, `motifs.jsonl` (complete enriched motifs), `reduced_motifs.jsonl`,
+`relations.jsonl` (every typed relation record with its status and reason), `mappings.jsonl`, `references.jsonl`, `report.json`.
+A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or `context` (external knowledge or terminology).
+
+## Project layout
+
+| Layer | Modules | Role |
+|---|---|---|
+| facade | `semgen.motifs`, `semgen/__init__` | `find_motifs`, `MotifSet`, `load_run` |
+| pipeline | `pipeline`, `fhir`, `bucketing` (+ `refrange`), `terminology`, `identification`, `relations`, `grouping`, `construction`, `enrichment`, `exposure`, `retention` | the six stages |
+| knowledge | `knowledge` (OptimusKG), `umls`, `snomed`, `concept_model`, `annotation` | read-only access to the resources |
+| policy | `resources/motif_policy.json` | every threshold-free rule and class, hashed into each run |
+| interfaces | `cli`, `api/`, `export`, `report`, `settings` | command line, HTTP, files, counts, configuration |
+| explorer | `demo-ui/` | React + Vite graph explorer (separate; reads the run files) |
+
+## Tests
 
 ```bash
-uv run ruff check src tests
-uv run mypy
-uv build                         # wheel and sdist into dist/
+uv sync && .venv/bin/python -m pytest -q && .venv/bin/ruff check src tests && .venv/bin/mypy
 ```
 
-## 11. Troubleshooting
+Real-data tests run when `SEMGEN_FHIR_RAW_DIR`, `SEMGEN_FHIR_CODED_DIR`, `SEMGEN_OPTIMUSKG_DIR`, `SEMGEN_UMLS_INDEX` (and optionally
+`SEMGEN_RF2_DIR`, `SEMGEN_MAYO_DB`) are set; otherwise they are skipped. Never commit restricted data (patient records, SNOMED CT
+release, UMLS): `.gitignore` excludes them.
 
-| Problem | Fix |
-|---|---|
-| `error: no SNOMED CT RF2 release configured` | set `SEMGEN_RF2_DIR` ([step 2.3](#23-tell-semgen-where-the-release-is)) or pass `--rf2` |
-| `expected exactly one sct2_Concept_Snapshot_*.txt` | `SEMGEN_RF2_DIR` points at the wrong folder; use the unzipped release folder |
-| The first run is slow | normal: the release is parsed once and cached, later runs are fast |
-| `... has sha256 ..., expected ...` | the UCUM or Mayo file is a different version from the one the config pins |
-| Every bucketing step is blocked `mayo_unavailable` | set `SEMGEN_MAYO_DB` (optional, see [step 2.4](#24-optional-evidence-files)) |
-| A run never finishes | add a budget, e.g. `--max-depth-budget 2` |
-| `semgen serve` says it needs the `api` extra | `pip install ".[api]"` |
-| `/ready` returns `503` with `failed` | read its `error` field; usually the RF2 path is wrong |
-| `unknown_concept` in `blocked.jsonl` | the code is not an active concept in your SNOMED CT release |
+## Known limitations
+
+- No relation is patient-documented: MIMIC FHIR has no `reasonReference`, `Encounter.diagnosis` or
+  `Condition.evidence`; every relation is concept-level knowledge.
+- OptimusKG disease–phenotype rows cover mostly rare diseases; UMLS and OptimusKG give no disease–laboratory-test or
+  disease–procedure relations for this cohort beyond SNOMED CT definitions.
+- Charted vitals, scores and output volumes have no laboratory reference source; laboratory results without their own
+  range need a reviewed Mayo test map, which does not exist for MIMIC.
+- Source statements are used as stated; some are clinically doubtful (e.g. an approved latanoprost indication filed
+  under "hypertension", DrugCentral's levothyroxine for hyperlipidaemia) and need clinical review.
+- Broader (parent-level) support does not say a drug was given for the diagnosis.
+- Disease groups come only from SNOMED CT relations between two recorded diseases. A group across admissions says the diagnoses are
+  semantically related, not that they are one clinical episode. Most MIMIC administrations are points in time without a recorded
+  duration, so interaction overlap is established only for the minority with a recorded period; the rest is `unknown` (reference).
+- No phenotype-to-disease row is active on this cohort: OptimusKG phenotype annotations cover mostly rare diseases: of 5 587 phenotype-to-disease
+  rows examined, 3 326 reach diseases unrelated to anything recorded and 203 reach more specific descendants of a recorded disease
+  (kept as reference, never read as a diagnosis).
+
+`docs/motif-pipeline.md` describes the code as implemented; `CHANGELOG.md` lists what changed between versions.

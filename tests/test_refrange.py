@@ -7,15 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from semgen.bundle import Subject
-from semgen.config import ConfigError, load_config
-from semgen.model import AppliesTo, Interval, Node, ReferenceRange, TestIdentity
-from semgen.operators.base import Blocked
-from semgen.refrange import MayoSource, RangeSelection, mayo_db_path, open_mayo, select_range
-from semgen.settings import default_config_path  # noqa: E402
+from semgen.model import AppliesTo, Blocked, Interval, Node, ReferenceRange, Subject, TestIdentity
+from semgen.refrange import MAYO_SHA256, MayoSource, RangeSelection, open_mayo, select_range
+from semgen.settings import ConfigError, env_path
 from tests.support import mayo_fixture
 
-CFG = default_config_path()
 TEST = TestIdentity(system="urn:synthetic:lab", code="SALT", method="kinetic", specimen="Serum")
 MAP_ROW = {"system": TEST.system, "code": TEST.code, "mnemonic": "SALT", "analyte": "Synthetic ALT",
            "specimen": "Serum", "page_ref": "p. 1", "reviewed_by": "synthetic"}
@@ -25,7 +21,7 @@ ADULT_MALE = Subject(sex="male", age_days=20000)
 
 
 def node(value=145.0, unit="U/L", test=TEST, rr=None):
-    return Node(id="n3", type="Observable", role="outcome", code="X", value=Interval.point(value, unit),
+    return Node(id="n3", type="Observable", role="outcome", value=Interval.point(value, unit),
                 test=test, reference_range=rr)
 
 
@@ -245,16 +241,16 @@ def test_open_rejects_sha_mismatch_and_bad_map(tmp_path):
 
 def test_missing_db_is_unavailable(tmp_path, monkeypatch):
     monkeypatch.setenv("SEMGEN_MAYO_DB", str(tmp_path / "nope.sqlite"))
-    cfg = load_config(CFG)
-    assert mayo_db_path(cfg.mayo) == tmp_path / "nope.sqlite"
-    assert open_mayo(cfg.mayo) is None
+    assert open_mayo() is None
+    monkeypatch.delenv("SEMGEN_MAYO_DB")
+    assert open_mayo() is None   # not configured at all
 
 
 def test_env_override_opens_with_pinned_sha(tmp_path, monkeypatch):
     db = mayo_fixture.build(tmp_path, [ROW])
     monkeypatch.setenv("SEMGEN_MAYO_DB", str(db))
-    with pytest.raises(ConfigError, match="sha256"):      # the config pins the real DB's sha256
-        open_mayo(load_config(CFG).mayo)
+    with pytest.raises(ConfigError, match="sha256"):      # MAYO_SHA256 pins the real DB
+        open_mayo()
 
 
 # --- result range path (a) -----------------------------------------------------------------------
@@ -312,35 +308,13 @@ def test_result_range_age_bounds_semantics():
 
 
 def test_real_alt_has_no_rows(tmp_path):
-    cfg = load_config(CFG).mayo
-    db = mayo_db_path(cfg)
+    db = env_path("SEMGEN_MAYO_DB")
     if db is None or not db.exists():
         pytest.skip("Mayo refrange.sqlite not available (set SEMGEN_MAYO_DB)")
     # A SYNTHETIC map row pointing a synthetic test code at Mayo ALT; the real DB has no ALT range rows.
     tm = mayo_fixture.write_map(tmp_path, [{**MAP_ROW, "mnemonic": "ALT",
                                             "analyte": "Alanine Aminotransferase (ALT) (GPT)"}])
-    src = MayoSource.open(db, cfg.sha256, tm)
+    src = MayoSource.open(db, MAYO_SHA256, tm)
     d = blocked(select_range(node(), ADULT_MALE, src), "no_applicable_range")
     assert d["mnemonic"] == "ALT" and d["rows"] == 0
-
-
-@pytest.mark.snomed
-def test_build_context_wires_mayo(monkeypatch, tmp_path):
-    import os
-
-    from semgen.context import build_context
-    from semgen.snomed import default_rf2_dir
-    if default_rf2_dir() is None or not default_rf2_dir().exists():
-        pytest.skip("RF2 directory not found")
-    real = os.environ.get("SEMGEN_MAYO_DB")
-    monkeypatch.setenv("SEMGEN_MAYO_DB", str(tmp_path / "missing.sqlite"))
-    ctx = build_context(CFG)
-    assert ctx.refranges is None and ctx.subject is None
-    monkeypatch.delenv("SEMGEN_MAYO_DB")
-    assert mayo_db_path(load_config(CFG).mayo) is None    # the packaged config names no location
-    if real is None or not Path(real).exists():
-        pytest.skip("Mayo refrange.sqlite not available (set SEMGEN_MAYO_DB)")
-    monkeypatch.setenv("SEMGEN_MAYO_DB", real)
-    ctx = build_context(CFG)
-    assert ctx.refranges is not None and ctx.refranges.sha256 == load_config(CFG).mayo.sha256
-    assert ctx.refranges.test_map is None and ctx.refranges.test_map_sha256 is None   # no mayo_test_map.csv
+    assert open_mayo(db).test_map is None   # no reviewed test map exists for MIMIC

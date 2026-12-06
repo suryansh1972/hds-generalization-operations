@@ -32,7 +32,7 @@ class HierarchyCycleError(ValueError):
 class Hierarchy:
     """Inferred IS-A graph readable in both directions: parents/ancestors go up, children/descendants go down.
 
-    Lift reads upward only (parents, ancestors); downward reads (children, descendants) are for explicit queries.
+    Relation matching reads upward (ancestors: subsumption); downward reads (children, descendants) are explicit queries.
     """
 
     characteristic_type = "inferred"

@@ -1,15 +1,30 @@
-"""Deterministic JSONL export of a lattice plus its run header (no timestamps, no machine-specific paths)."""
+"""Deterministic export of a pipeline run (no timestamps, no machine-specific paths), all-or-nothing.
+
+Files: ``run_header.json`` (versions, policy, sources, input digests), ``patients.jsonl`` (patient graph summary,
+candidate and bucketing counts), ``candidates.jsonl`` (every recorded disease candidate with its qualification
+status), ``diagnoses.jsonl`` (one assessment per recorded Condition), ``motifs.jsonl`` (complete knowledge-enriched
+motifs with asserted / derived / context members, supporting relations and retention decisions),
+``reduced_motifs.jsonl`` (the attribute-removal projection of each motif), ``relations.jsonl`` (every typed relation
+record with its status), ``mappings.jsonl`` (terminology resolutions), ``references.jsonl`` (unresolvable
+references) and ``report.json`` (coverage counts). The run header records content hashes only, never local paths.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
-import re
+import os
+import secrets
+import shutil
+from collections import Counter
+from collections.abc import Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
-from semgen.config import config_sha256
-from semgen.interfaces import GenContext
-from semgen.lattice import Budget, Lattice, candidate_row, json_line
-from semgen.motif_io import MotifError
+from semgen.construction import MOTIF_DEFINITION_VERSION, PatientMotif
+from semgen.knowledge import KnowledgeSnapshot
+from semgen.pipeline import STAGES, ConstructRun
+from semgen.retention import reduced_edges
 
 
 def semgen_version() -> str:
@@ -19,89 +34,130 @@ def semgen_version() -> str:
         return "0+unknown"
 
 
-def _mayo_header(ctx: GenContext) -> dict:
-    """The Mayo source by content (sha256), never by its machine-specific path (C3)."""
-    src = ctx.refranges
-    if src is None:
-        return {"sha256": ctx.config.mayo.sha256, "available": False, "test_map_sha256": None}
-    return {"sha256": src.sha256, "available": True, "test_map_sha256": src.test_map_sha256}
-
-
-def run_header(ctx: GenContext, config_path: str | Path | None, budget: Budget) -> dict:
-    """Provenance of a run: release, config and attribute-definition hashes, budget, version, concept-lift and
-    source fingerprints. Content hashes only, never machine-specific paths. ``config_path`` None = packaged config."""
-    return {
-        "snomed_release": ctx.hierarchy.release,
-        "snomed_edition": ctx.hierarchy.edition,
-        "config_sha256": config_sha256(config_path),
-        "config_status": ctx.config.status,
-        "temporal_semantics": "certain",
-        "absent_semantics": "closed-world: no recorded fact that is the concept or any descendant",
-        "budget": budget.to_json(),
-        "attribute_definitions_sha256": ctx.config.attribute_definitions_sha256,
-        "semgen_version": semgen_version(),
-        "floor_policy": ctx.floors.provenance,
-        "sources": {"mayo": _mayo_header(ctx)},
-    }
-
-
-def kept_candidates(lat: Lattice, depth: int | None) -> set[str]:
-    """Hashes of the candidates an output filtered to ``depth`` keeps (all of them for None)."""
-    return {h for h, c in lat.candidates.items() if depth is None or c.depth <= depth}
-
-
 def _write(path: Path, text: str) -> None:
     with path.open("w", encoding="utf-8", newline="\n") as f:
         f.write(text)
 
 
-def output_dir(out_dir: Path, bundle_id: str) -> Path:
-    """The output directory ``out_dir/<bundle_id>`` of one run, validated without touching the file system:
-    the id must match ``[A-Za-z0-9_.-]+``, not be ``.`` or ``..``, and stay inside ``out_dir`` (else MotifError).
-    Call it before anything is created for the run."""
-    if not isinstance(bundle_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", bundle_id) or bundle_id in {".", ".."}:
-        raise MotifError(f"unsafe id {bundle_id!r}: must match [A-Za-z0-9_.-]+ and not be '.' or '..'")
-    d = Path(out_dir) / bundle_id
-    if not d.resolve().is_relative_to(Path(out_dir).resolve()) or d.resolve() == Path(out_dir).resolve():
-        raise MotifError(f"id {bundle_id!r} escapes the output directory")
-    return d
+def reduced_motif(m: PatientMotif) -> dict:
+    """The attribute-removal projection of one motif: the members it keeps (each with the evidence transferred from
+    removed members that it stands for) and its edges."""
+    keep = set(m.reduced_member_ids)
+    transferred: dict[str, list[dict]] = {}
+    for x in m.members:
+        if x.member_id not in keep and x.merged_into is not None:
+            transferred.setdefault(x.merged_into, []).append(
+                {"member_id": x.member_id, "label": x.label, "concept": x.concept, "prov": x.prov,
+                 "reason": x.retention_reason, "supporting": list(x.supporting), "codes": list(x.codes),
+                 "source_fact_ids": list(x.source_fact_ids), "kg_edges": list(x.context.get("kg_edges", ()))})
+    return {"motif_id": m.motif_id, "patient_id": m.patient_id, "disease_key": m.disease_key,
+            "disease_label": m.disease_label, "diseases": list(m.diseases), "dependencies": list(m.dependencies),
+            "reduced_qualifies": m.reduced_qualifies,
+            "removed_member_ids": sorted(x.member_id for x in m.members if x.member_id not in keep),
+            "members": [{**x.model_dump(mode="json"), "transferred_evidence": transferred.get(x.member_id, [])}
+                        for x in m.members if x.member_id in keep],
+            "edges": reduced_edges(m)}
 
 
-def lattice_rows(lat: Lattice, header: dict, depth: int | None = None) -> dict:
-    """The exported artifacts of a lattice as JSON-safe data (what ``write_lattice`` writes): ``candidates``,
-    ``edges`` and ``blocked`` row lists filtered to ``depth``, and the ``termination`` record of the whole search.
-    Candidate rows carry ``motif`` for a bundle of one and ``bundle`` otherwise."""
-    kept = kept_candidates(lat, depth)
-    cands = sorted((lat.candidates[h] for h in kept), key=lambda c: (c.depth, c.hash))
-    edge_rows = sorted(({"parent": e.parent, "child": e.child, "changes": [c.to_json() for c in e.changes]}
-                        for e in lat.edges if e.parent in kept and e.child in kept),
-                       key=lambda r: (r["parent"], r["child"]))
-    blocked_rows = sorted(
-        ({"from": frm, "op": b.op, "target": b.target, "reason": b.reason, "detail": b.detail}
-         for frm, b in lat.blocked if depth is None or frm in kept),
-        key=lambda r: (r["from"], r["op"], r["target"], r["reason"], json.dumps(r["detail"], sort_keys=True)))
-    term = {"status": lat.status, "complete": lat.status == "exhausted", "budget": header.get("budget"),
-            "budget_hit": list(lat.budget_hit), "refused": lat.refused, "unexpanded_frontier": lat.unexpanded,
-            "candidates": len(lat.candidates), "state_space_estimate": lat.state_space_estimate}
-    term["axes"] = {n: {"status": a.status, "reached": list(a.reached), "stopped_by": list(a.stopped_by)}
-                    for n, a in lat.axes.items()}
-    return {"candidates": [candidate_row(c) for c in cands], "edges": edge_rows, "blocked": blocked_rows,
-            "termination": term}
+class OutputExistsError(Exception):
+    """The construct output directory cannot be used or published: not new or empty, is the cwd, its parent is
+    missing or not writable, or the final rename failed."""
 
 
-def write_lattice(lat: Lattice, bundle_id: str, out_dir: Path, header: dict, depth: int | None = None) -> dict[str, Path]:
-    """Write the lattice files to ``out_dir/<bundle_id>`` (the motif id for a bundle of one); ``depth`` keeps only
-    candidates at depth <= N in candidates.jsonl, the edges between them in edges.jsonl and the blocked moves from
-    them in blocked.jsonl. termination.json always describes the whole search (see ``lattice_rows``)."""
-    d = output_dir(out_dir, bundle_id)
-    d.mkdir(parents=True, exist_ok=True)
-    rows = lattice_rows(lat, header, depth)
-    paths = {k: d / n for k, n in (("run_header", "run_header.json"), ("candidates", "candidates.jsonl"),
-                                    ("edges", "edges.jsonl"), ("blocked", "blocked.jsonl"),
-                                    ("termination", "termination.json"))}
-    _write(paths["run_header"], json.dumps(header, sort_keys=True, indent=2) + "\n")
-    _write(paths["candidates"], "".join(json_line(r) for r in rows["candidates"]))
-    _write(paths["edges"], "".join(json_line(r) for r in rows["edges"]))
-    _write(paths["blocked"], "".join(json_line(r) for r in rows["blocked"]))
-    _write(paths["termination"], json.dumps(rows["termination"], sort_keys=True, indent=2) + "\n")
-    return paths
+def _jsonl(rows: Iterable[dict]) -> str:
+    return "".join(json.dumps(r, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False) + "\n"
+                   for r in rows)
+
+
+def _doc(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, indent=2, ensure_ascii=True, allow_nan=False) + "\n"
+
+
+def construct_header(run: ConstructRun, *, patient_filter: Sequence[str] | None, kg: KnowledgeSnapshot | None = None,
+                     reviews_sha256: str | None = None) -> dict:
+    """Provenance of a construct run: versions, policy, sources and input digests (content hashes only)."""
+    inputs = sorted((p.patient_id, p.source_sha256) for p in run.patients)
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    try:
+        polars_version = version("polars")
+    except PackageNotFoundError:
+        polars_version = None
+    return {
+        "semgen_version": semgen_version(), "polars_version": polars_version, "stages": list(STAGES),
+        "motif_definition_version": MOTIF_DEFINITION_VERSION, "policy_version": run.policy_version,
+        "policy_sha256": run.policy_sha256, "sources": run.sources, "coded_build": run.coded_build,
+        "optimuskg": kg.model_dump(mode="json") if kg is not None else None,
+        "input_digest": digest, "patients": len(run.patients),
+        "patient_filter": sorted(patient_filter) if patient_filter else None,
+        "retention_reviews_sha256": reviews_sha256,
+        "claim": ("research candidates supported by external knowledge and terminology; context nodes are external "
+                  "knowledge, never patient findings; not clinically validated"),
+    }
+
+
+def check_output_dir(out_dir: Path) -> None:
+    """``OutputExistsError`` unless ``out_dir`` is new or an empty directory whose parent exists and is writable, and
+    not the cwd (an ancestor of the cwd is never empty)."""
+    out_dir = Path(out_dir)
+    if out_dir.resolve() == Path.cwd().resolve():
+        raise OutputExistsError(f"{out_dir} is the current directory")
+    if not out_dir.parent.is_dir():
+        raise OutputExistsError(f"parent directory of {out_dir} does not exist")
+    if not os.access(out_dir.parent, os.W_OK):
+        raise OutputExistsError(f"parent directory of {out_dir} is not writable")
+    if out_dir.is_symlink() or (out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir()))):
+        raise OutputExistsError(f"{out_dir} exists and is not an empty directory")
+
+
+def construct_documents(run: ConstructRun, header: dict) -> dict[str, list[dict] | dict]:
+    """The run's sections by file stem: a list of rows per ``.jsonl`` file, a dict per ``.json`` file."""
+    ps = run.patients
+    dump = lambda x: x.model_dump(mode="json")  # noqa: E731
+    return {
+        "run_header": header,
+        "patients": [{"patient_id": p.patient_id, "source_sha256": p.source_sha256, "graph": p.graph,
+                      "motifs": len(p.motifs), "candidates": len(p.candidates),
+                      "candidates_by_status": dict(sorted(Counter(c.status for c in p.candidates).items())),
+                      "diagnosis_facts": len(p.diagnoses), "unresolved": len(p.unresolved),
+                      "observations_by_bucket_status": p.bucket_status, "buckets": p.bucket_counts} for p in ps],
+        "candidates": [dump(c) for p in ps for c in p.candidates],
+        "diagnoses": [dump(d) for p in ps for d in p.diagnoses],
+        "motifs": [dump(m) for p in ps for m in p.motifs],
+        "reduced_motifs": [reduced_motif(m) for p in ps for m in p.motifs],
+        "relations": [dump(r) for p in ps for r in p.relations],
+        "mappings": [{"patient_id": p.patient_id, **dump(m)} for p in ps for m in p.mappings],
+        "references": [{"patient_id": p.patient_id, "reference": ref, "field": fld, "detail": det}
+                       for p in ps for ref, fld, det in p.unresolved],
+        "report": run.report,
+    }
+
+
+def construct_summary(run: ConstructRun) -> dict:
+    r = run.report
+    st = r["candidates_by_status"]
+    return {"patients": r["patients"], "candidates": r["candidates"], "motifs": r["motifs"],
+            "multi_disease_motifs": r["multi_disease_motifs"],
+            "patients_with_motifs": r["patients_with_motifs"], "contextual_only": st.get("contextual_only", 0),
+            "isolated": st.get("isolated", 0), "context_concepts": r["context_concepts"]}
+
+
+def write_construct_run(run: ConstructRun, header: dict, out_dir: Path) -> dict[str, Path]:
+    """Write the construct files all-or-nothing: into a sibling temp directory renamed onto ``out_dir``, which must not
+    exist or be an empty directory (its parent must exist). Returns file name -> final path."""
+    out_dir = Path(out_dir)
+    check_output_dir(out_dir)
+    files = {f"{stem}.json{'l' if isinstance(doc, list) else ''}": _jsonl(doc) if isinstance(doc, list) else _doc(doc)
+             for stem, doc in construct_documents(run, header).items()}
+    tmp = out_dir.parent / f".semgen-construct-{secrets.token_hex(8)}"
+    os.mkdir(tmp)
+    try:
+        for name, text in files.items():
+            _write(tmp / name, text)
+        try:   # POSIX rename(2) atomically replaces an empty directory; on failure out_dir is untouched
+            os.rename(tmp, out_dir)
+        except OSError as e:   # e.g. ENOTEMPTY (out_dir gained content after the check), EXDEV, EACCES
+            raise OutputExistsError(f"{out_dir}: cannot publish the run ({e})") from e
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return {name: out_dir / name for name in files}

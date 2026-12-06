@@ -21,14 +21,14 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from semgen.bundle import Subject
-from semgen.config import ConfigError, MayoConfig
-from semgen.interfaces import Blocked
-from semgen.model import AppliesTo, Interval, Node, TestIdentity
-from semgen.settings import env_path
+from semgen.model import AppliesTo, Blocked, Interval, Node, Subject, TestIdentity
+from semgen.settings import ConfigError, env_path
 
 OP = "normative_bucketing"
 ENV_DB = "SEMGEN_MAYO_DB"
+ENV_TEST_MAP = "SEMGEN_MAYO_TEST_MAP"
+# The one Mayo refrange.sqlite build this code was reviewed against (content pin; a different file is a ConfigError).
+MAYO_SHA256 = "3edbad893eaca3825a3f161cf7c0b60df4026ff17f32ebf14d3c3a7fa4b4a107"
 MAP_COLUMNS = ("system", "code", "mnemonic", "analyte", "specimen", "page_ref", "reviewed_by")
 _RANGE_COLUMNS = ("range_id", "mnemonic", "analyte", "sex", "age_min_days", "age_max_days", "condition", "category",
                   "low", "low_op", "high", "high_op", "unit", "confidence", "pdf_page", "raw")
@@ -42,16 +42,6 @@ class RangeSelection:
     interval: Interval
     source: dict          # JSON-safe: kind (result | mayo), sha256, range_id, pdf_page, raw, mapping_row, ...
     selection: list[str]  # the filters applied, in order
-
-
-def mayo_db_path(cfg: MayoConfig, override: str | Path | None = None) -> Path | None:
-    """``override``, else env ``SEMGEN_MAYO_DB``, else the config's (absolute) ``path``; None when none is given."""
-    if override is not None:
-        return Path(override)
-    env = env_path(ENV_DB)
-    if env is not None:
-        return env
-    return Path(cfg.path) if cfg.path is not None else None
 
 
 def _sha256_file(p: Path) -> str:
@@ -137,16 +127,15 @@ class MayoSource:
                            "ORDER BY range_id", (mnemonic, analyte))
 
 
-def open_mayo(cfg: MayoConfig, db: str | Path | None = None, test_map: str | Path | None = None) -> MayoSource | None:
-    """The configured source, or None if no DB is located or the file is missing; a sha256 mismatch is a
-    ConfigError. ``db`` / ``test_map`` override the config (and env ``SEMGEN_MAYO_DB`` / ``SEMGEN_MAYO_TEST_MAP``)."""
-    path = mayo_db_path(cfg, db)
+def open_mayo(db: str | Path | None = None, test_map: str | Path | None = None) -> MayoSource | None:
+    """The Mayo source, or None when no DB is located (``db``, else env ``SEMGEN_MAYO_DB``) or the file is missing;
+    a sha256 other than ``MAYO_SHA256`` is a ConfigError. The reviewed test map (``test_map``, else env
+    ``SEMGEN_MAYO_TEST_MAP``) is optional: without it every Mayo lookup blocks ``no_test_mapping``."""
+    path = Path(db) if db is not None else env_path(ENV_DB)
     if path is None or not path.is_file():
         return None
-    tm = Path(test_map) if test_map is not None else env_path("SEMGEN_MAYO_TEST_MAP")
-    if tm is None and cfg.test_map is not None:
-        tm = Path(cfg.test_map)
-    return MayoSource.open(path, cfg.sha256, tm if tm is not None and tm.is_file() else None)
+    tm = Path(test_map) if test_map is not None else env_path(ENV_TEST_MAP)
+    return MayoSource.open(path, MAYO_SHA256, tm if tm is not None and tm.is_file() else None)
 
 
 def buckets(r: Interval) -> list[tuple[str, Interval]]:
