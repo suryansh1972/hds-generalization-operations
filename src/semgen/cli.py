@@ -35,7 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="semgen", description="Knowledge-enriched clinical patient motifs from MIMIC "
                                                             "FHIR, followed by attribute removal.")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    con = sub.add_parser("construct", help="run the motif pipeline over MIMIC FHIR bundles")
+    con = sub.add_parser("construct", help="run the motif pipeline over FHIR patient bundles")
     con.add_argument("--fhir-raw", type=Path, default=None,
                      help="raw FHIR bundle directory, <patient>.json.gz (default: SEMGEN_FHIR_RAW_DIR)")
     con.add_argument("--fhir-coded", type=Path, default=None,

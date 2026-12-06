@@ -1,16 +1,161 @@
 # semgen
 
-Knowledge-enriched clinical patient motifs from MIMIC-IV FHIR, followed by attribute removal. Research POC: motifs are
-research candidates supported by external knowledge and terminology, not clinically validated findings.
+**semgen turns patient records into clinical motifs: each patient's connected clinical patterns, grounded in the record and
+enriched with what published knowledge says about them.**
 
-A **motif** is one patient's connected clinical subgraph anchored by a recorded disease, or by a small **disease group**:
-the anchor disease, the recorded diseases that SNOMED CT relates to it (subtype of / the same concept as / due to / after /
-associated with, across the patient's whole history; each with every recorded occurrence), the recorded attributes linked to any of them by a qualifying typed
-relation (the patient-grounded core), and typed OptimusKG knowledge about **every** mapped member (external context, never
-a patient finding). A patient has zero, one or many motifs, which may overlap; there is no primary motif, no ranking and no
-limit.
+You give it patients as FHIR bundles. For every patient it finds the recorded diseases that form a clinical pattern, links each to
+the drugs, findings, measurements and procedures that support it, adds typed knowledge about every member from OptimusKG, SNOMED
+CT and UMLS (always marked as external, never as a patient finding), and then reduces the result by removing what is redundant or
+not relevant, keeping a reason and the original evidence for every decision.
 
-## The pipeline (one production path: `semgen.pipeline.run_construct`)
+```
+patient FHIR bundle ──► motifs (one per qualified disease group, never ranked)
+                          ├─ patient-grounded core : diagnoses, drugs, measurements (bucketed against the lab's own range), procedures
+                          ├─ related diseases      : subtype / same concept / due to / after / associated with (SNOMED CT)
+                          ├─ external knowledge    : phenotypes, other indications, interactions, shared genes (OptimusKG)
+                          └─ reduced projection    : redundant and irrelevant members left out, each with its reason
+```
+
+Use it as a **Python library**, a **command-line tool** or an **HTTP API**; explore the results as graphs in the **UI**. The same
+input always gives byte-identical output.
+
+> Research prototype. Motifs are research candidates supported by external knowledge and terminology. They are **not**
+> clinically validated, and external context never says why a drug was given or that an event happened.
+
+---
+
+## Contents
+
+1. [Install](#1-install)
+2. [What you need](#2-what-you-need)
+3. [Quick start](#3-quick-start-get-the-motifs)
+4. [Python library](#4-python-library)
+5. [Command line and HTTP API](#5-command-line-and-http-api)
+6. [Settings reference](#6-settings-reference)
+7. [Output files and the explorer UI](#7-output-files-and-the-explorer-ui)
+8. [How it works](#8-how-it-works-one-production-path-semgenpipelinerun_construct)
+9. [Project layout](#9-project-layout)
+10. [Tests](#10-tests)
+11. [Troubleshooting](#11-troubleshooting)
+12. [Known limitations](#12-known-limitations)
+
+---
+
+## 1. Install
+
+```bash
+git clone https://github.com/suryansh1972/hds-generalization-operations.git
+cd hds-generalization-operations
+uv sync                          # recommended: creates .venv with the library, CLI, API and test tools
+# or, without uv:
+python -m venv .venv && . .venv/bin/activate && pip install -e '.[api]'
+```
+
+Python 3.12 or newer. `pip install -e .` installs the library and CLI only; the `api` extra adds the HTTP API (Litestar, uvicorn).
+
+## 2. What you need
+
+| Input | Required | Used for |
+|---|---|---|
+| raw FHIR bundles `<patient>.json.gz` (`--fhir-raw`) | yes | the patient graph (source of truth) |
+| HDS coded build (`--fhir-coded`) | recommended | coded terminology overlay (kept as a separate derived layer) |
+| OptimusKG release (`--optimuskg`) | for relations and enrichment | typed phenotype / drug / disease / gene knowledge |
+| UMLS index (`--umls-index`, built once from your UMLS files) | for drug relations | terminology and MED-RT |
+| SNOMED CT RF2 release (`--rf2`, licensed) | for grouping and definitions | hierarchy, due-to / is-a / measurement definitions |
+
+A source that is not configured makes its relations or enrichment *unavailable* and says so in the run header; it is never read
+as "no relation". The licensed and patient-level data stay on your machine: `.gitignore` excludes them.
+
+## 3. Quick start: get the motifs
+
+```bash
+# once: index the UMLS files against your OptimusKG release (about 90 s)
+semgen umls-index --umls-dir DIR_WITH_NLM_FILES --optimuskg OPTIMUSKG_DIR --out UMLS_INDEX
+
+# every patient (or select some with --patient ID, repeatable)
+semgen construct --fhir-raw RAW --fhir-coded CODED --optimuskg OPTIMUSKG_DIR --umls-index UMLS_INDEX \
+                 --rf2 SNOMED_RF2 --out OUT --patient MIMIC-00017
+```
+
+It prints a one-line summary (patients, candidates, motifs, context nodes) and writes the files described in
+[section 7](#7-output-files-and-the-explorer-ui). The same in Python:
+
+```python
+import semgen
+
+motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="optimuskg/3.2",
+                            umls_index="umls-index/", rf2="SnomedCT_InternationalRF2_.../", patients=["MIMIC-00017"])
+for m in motifs.motifs():
+    print(m.patient_id, [d["label"] for d in m.diseases], len(m.members), "members")
+motifs.write("out/")
+```
+
+## 4. Python library
+
+`semgen.find_motifs(...)` runs the whole pipeline and returns a `MotifSet`. Arguments you leave out are read from the
+[`SEMGEN_*` variables](#6-settings-reference); `fhir_raw` is required.
+
+| Call | Returns |
+|---|---|
+| `semgen.find_motifs(fhir_raw=, fhir_coded=, optimuskg=, umls_index=, rf2=, patients=None, retention_reviews=None)` | a `MotifSet` |
+| `motifs.patients` | every processed patient id (including patients without a motif) |
+| `motifs.motifs(patient=None)` | every motif (of one patient, or all), a `PatientMotif`: `diseases`, `dependencies`, `possible_links`, `members`, `edges`, `enrichment`, `reference_context`, `reduced_member_ids` |
+| `motifs.reduced(motif)` | the attribute-removal projection as a dict |
+| `motifs.candidates(patient=None, status=None)` | recorded diseases with `qualified` / `contextual_only` / `isolated` |
+| `motifs.patient(id)` | one patient's whole result: graph summary, relations, diagnoses, mappings |
+| `motifs.report`, `motifs.summary()` | coverage counts (each names its unit), the headline counts |
+| `motifs.documents()`, `motifs.write(dir)` | the run as JSON-ready sections, or written as files |
+| `semgen.load_run(dir)` | a written run read back as plain dicts (needs none of the sources) |
+
+Lower layers stay importable: `semgen.pipeline.open_sources` / `run_construct`, `semgen.export`, `semgen.settings.Settings`.
+
+## 5. Command line and HTTP API
+
+```
+semgen construct   run the pipeline and write the run files        (--retention-reviews FILE for reviewed removals)
+semgen umls-index  build the UMLS index the pipeline reads
+semgen serve       run the HTTP API (needs the api extra)          [--host 127.0.0.1] [--port 8000]
+```
+
+HTTP: `GET /health`, `GET /ready`, `GET /v1/config`, `POST /v1/construct` (body
+`{"patients": ["MIMIC-00017"] | null, "retention_reviews": [...] | null}`; served on loopback only because it reads patient data),
+`GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result`; OpenAPI at `/schema/openapi.json`.
+
+## 6. Settings reference
+
+Flags win over `Settings(...)` arguments, which win over the environment. semgen does not read `.env` files itself (see
+`.env.example`).
+
+| Variable | Meaning |
+|---|---|
+| `SEMGEN_FHIR_RAW_DIR` | raw FHIR bundles `<patient>.json.gz` |
+| `SEMGEN_FHIR_CODED_DIR` | coded build root (`bundles/`, `SHA256SUMS.txt`) |
+| `SEMGEN_OPTIMUSKG_DIR` | OptimusKG release directory |
+| `SEMGEN_UMLS_INDEX` | the index built by `semgen umls-index` |
+| `SEMGEN_RF2_DIR` | SNOMED CT RF2 release root (or its `Snapshot` directory) |
+| `SEMGEN_CACHE_DIR` | cache of the parsed SNOMED CT release (default `~/.cache/semgen`) |
+| `SEMGEN_MAYO_DB`, `SEMGEN_MAYO_TEST_MAP` | optional fallback reference source for laboratory ranges (pinned by sha256) |
+
+## 7. Output files and the explorer UI
+
+Deterministic and all-or-nothing: `run_header.json` (versions, policy sha256, sources, input digests), `patients.jsonl`,
+`candidates.jsonl` (every recorded disease with its qualification status), `diagnoses.jsonl`, `motifs.jsonl` (complete enriched
+motifs), `reduced_motifs.jsonl`, `relations.jsonl` (every typed relation record with its status and reason), `mappings.jsonl`,
+`references.jsonl`, `report.json`. A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or `context`
+(external knowledge or terminology).
+
+**Explorer UI** (`demo-ui/`, React + Vite, no extra dependencies): draws patients, disease groups, the clinical core / enriched /
+reduced views, typed relations with their evidence, drug-interaction exposure and possible links between motifs.
+
+```bash
+cd demo-ui && npm install
+mkdir -p public/run && cp OUT/{run_header.json,report.json,patients.jsonl,candidates.jsonl,motifs.jsonl,reduced_motifs.jsonl,relations.jsonl} public/run/
+npm run dev          # http://127.0.0.1:5173   (public/run is git-ignored: patient data is never committed)
+```
+
+---
+
+## 8. How it works (one production path: `semgen.pipeline.run_construct`)
 
 | # | Stage | Module | What it does |
 |---|---|---|---|
@@ -126,67 +271,8 @@ projection excludes `false`. Two kinds of exclusion are kept apart (`retention_k
 An external concept is never excluded merely for being absent from the record; every group disease is kept; the reduced motif
 stays connected and qualifies through a remaining attribute or a link between retained diseases. No reduction target is applied.
 
-## Install
 
-```bash
-pip install semgen                 # core library + CLI (Python >= 3.12; pydantic, polars)
-pip install 'semgen[api]'          # + the HTTP API (Litestar, uvicorn)
-# from a checkout:  uv sync   (or  pip install -e '.[api]')
-```
-
-## What you need
-
-| Input | Required | Used for |
-|---|---|---|
-| raw FHIR bundles `<patient>.json.gz` (`--fhir-raw`) | yes | the patient graph (source of truth) |
-| HDS coded build (`--fhir-coded`) | recommended | coded terminology overlay (a separate derived layer) |
-| OptimusKG release (`--optimuskg`) | for relations and enrichment | typed phenotype / drug / disease / gene knowledge |
-| UMLS index (`--umls-index`, built once) | for drug relations | terminology and MED-RT |
-| SNOMED CT RF2 release (`--rf2`, licensed) | for grouping and definitions | hierarchy, due-to / is-a / measurement definitions |
-
-A source that is not configured makes its relations or enrichment *unavailable* and says so in the run header; it is never read as
-"no relation". Locations come from flags, the `SEMGEN_*` variables (see `.env.example`) or `Settings(...)`.
-
-## Quick start: get the motifs
-
-**Python** (`semgen.find_motifs` runs the whole pipeline):
-
-```python
-import semgen
-
-motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="optimuskg/3.2",
-                            umls_index="umls-index/", rf2="SnomedCT_InternationalRF2_.../",
-                            patients=["MIMIC-00017"])          # default: every bundle; unset sources read SEMGEN_*
-for motif in motifs.motifs():                                  # one per qualified disease group, never ranked
-    print(motif.patient_id, [d["label"] for d in motif.diseases], len(motif.members), "members")
-    reduced = motifs.reduced(motif)                            # the attribute-removal projection (a dict)
-motifs.report["motifs"]                                        # coverage counts, every one with its unit
-motifs.write("out/")                                           # the files below
-run = semgen.load_run("out/")                                  # read them back as plain dicts, no knowledge sources needed
-```
-
-**Command line**
-
-```bash
-semgen umls-index --umls-dir DIR_WITH_NLM_FILES --optimuskg OPTIMUSKG_DIR --out UMLS_INDEX     # once (~90 s)
-semgen construct --fhir-raw RAW --fhir-coded CODED --optimuskg OPTIMUSKG_DIR --umls-index UMLS_INDEX \
-                 --rf2 SNOMED_RF2 --out OUT [--patient ID]... [--retention-reviews FILE]
-```
-
-**HTTP API** (`pip install 'semgen[api]'`): `semgen serve [--host 127.0.0.1] [--port 8000]`; `GET /health`, `GET /ready`,
-`GET /v1/config`, `POST /v1/construct` (body `{"patients": [...] | null, "retention_reviews": [...] | null}`, loopback only),
-`GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result`.
-
-**Explorer UI**: `demo-ui/` (`npm install && npm run dev`) draws a run's motifs as graphs; see `demo-ui/README.md`.
-
-### Output files (deterministic, all-or-nothing)
-
-`run_header.json` (versions, policy sha256, sources, input digests), `patients.jsonl`, `candidates.jsonl` (every recorded disease
-with its qualification status), `diagnoses.jsonl`, `motifs.jsonl` (complete enriched motifs), `reduced_motifs.jsonl`,
-`relations.jsonl` (every typed relation record with its status and reason), `mappings.jsonl`, `references.jsonl`, `report.json`.
-A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or `context` (external knowledge or terminology).
-
-## Project layout
+## 9. Project layout
 
 | Layer | Modules | Role |
 |---|---|---|
@@ -197,17 +283,30 @@ A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or
 | interfaces | `cli`, `api/`, `export`, `report`, `settings` | command line, HTTP, files, counts, configuration |
 | explorer | `demo-ui/` | React + Vite graph explorer (separate; reads the run files) |
 
-## Tests
+
+## 10. Tests
 
 ```bash
 uv sync && .venv/bin/python -m pytest -q && .venv/bin/ruff check src tests && .venv/bin/mypy
+(cd demo-ui && npm ci && npx tsc --noEmit && npx vitest run && npm run build)
 ```
 
-Real-data tests run when `SEMGEN_FHIR_RAW_DIR`, `SEMGEN_FHIR_CODED_DIR`, `SEMGEN_OPTIMUSKG_DIR`, `SEMGEN_UMLS_INDEX` (and optionally
-`SEMGEN_RF2_DIR`, `SEMGEN_MAYO_DB`) are set; otherwise they are skipped. Never commit restricted data (patient records, SNOMED CT
-release, UMLS): `.gitignore` excludes them.
+The suite runs on synthetic data. Real-data tests run when `SEMGEN_FHIR_RAW_DIR`, `SEMGEN_FHIR_CODED_DIR`, `SEMGEN_OPTIMUSKG_DIR`,
+`SEMGEN_UMLS_INDEX` (and optionally `SEMGEN_RF2_DIR`, `SEMGEN_MAYO_DB`) are set; otherwise they are skipped.
 
-## Known limitations
+## 11. Troubleshooting
+
+| Message / symptom | Cause and fix |
+|---|---|
+| `no raw FHIR directory configured` | pass `fhir_raw=` / `--fhir-raw` or set `SEMGEN_FHIR_RAW_DIR` |
+| `patient(s) without a raw bundle` | the id is not a `<id>.json.gz` file in the raw directory |
+| `<dir> exists and is not an empty directory` | `semgen construct --out` needs a new or empty directory |
+| fewer relations than expected, `not_configured` in `run_header.json` | a source (OptimusKG, UMLS index, RF2) was not given: that part is *unavailable*, not empty |
+| `the HTTP API needs the 'api' extra` | `pip install 'semgen[api]'` |
+| `POST /v1/construct` is not served | it is loopback only: use `--host 127.0.0.1` |
+| UI shows "Open a run" | copy the run files into `demo-ui/public/run/` or choose them in the page |
+
+## 12. Known limitations
 
 - No relation is patient-documented: MIMIC FHIR has no `reasonReference`, `Encounter.diagnosis` or
   `Condition.evidence`; every relation is concept-level knowledge.
