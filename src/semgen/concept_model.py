@@ -1,4 +1,4 @@
-"""SNOMED CT concept-model data for concept lift (``semgen.lift``): MRCM domains, attribute domains and ranges, the
+"""SNOMED CT concept-model data read by the typed relations (R4-R6, causative agent): MRCM domains, attribute domains and ranges, the
 inferred defining relationships (incl. concrete values), definition status and OWL axioms of the pinned release.
 
 What this module reads, and from where (all RF2 Snapshot files of the same release as the hierarchy):

@@ -59,4 +59,5 @@ tests/fixtures/golden/real_*/
 tests/fixtures/golden/head/real_*/
 
 # --- design documents (kept locally, not published) -----------------------------------------------------------
-docs/
+docs/*
+!docs/motif-pipeline.md

@@ -1,8 +1,8 @@
 """Fake SNOMED release for unit tests: hierarchy with semantic-tagged FSNs plus a synthetic concept model (MRCM
-domains, attribute domains/ranges, defining relationships, OWL axioms), and ``SnomedLift`` over it.
+domains, attribute domains/ranges, defining relationships, OWL axioms).
 
 Synthetic (not clinical) data: every disorder carries one grouped finding-site relationship, substances a
-disposition, observables a component, so lifts inside a domain keep their attribute axes and stop at the
+disposition, observables a component, so attribute reads have a known axis per domain and stop at the
 top-level concepts (FIND, SUBST, OBS), which also name the MRCM domains.
 """
 from __future__ import annotations
@@ -10,11 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from semgen.concept_model import ConceptModel, Mrcm, MrcmDomain
-from semgen.lift import SnomedLift
-from semgen.settings import default_config_path
 from semgen.snomed import Hierarchy
-
-CONFIG_PATH = default_config_path()
 
 ROOT, DISEASE, MALIG, NEO_BREAST, MAL_THORAX, BRCA = "138875005", "64572001", "363346000", "126926005", "188361007", "254837009"
 DM, T1DM, T2DM, RA, RA_OLD_PARENT = "73211009", "46635009", "44054006", "69896004", "900000000000000001"  # last: inactive
@@ -134,13 +130,6 @@ def fake_concept_model(extra_disorders: tuple[str, ...] = ()) -> ConceptModel:
     attrs = {**FAKE_ATTRS, **{c: ((FSITE, BODY, "1"),) for c in extra_disorders}}
     return ConceptModel(mrcm, attrs, {"source": "fake"}, primitive=concepts, owl_axiom=concepts,
                         owl_defined=frozenset(), owl_available=True)
-
-
-def fake_lift(h: Hierarchy, cm: ConceptModel | None = None) -> SnomedLift:
-    return SnomedLift(h, cm or fake_concept_model())
-
-
-fake_boundary_policy = fake_lift   # name kept for existing callers
 
 
 def write_fake_rf2(directory: Path) -> Path:

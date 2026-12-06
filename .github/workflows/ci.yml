@@ -59,14 +59,14 @@ jobs:
           uv venv core && uv pip install --python core "$WHEEL"
           core/bin/python - <<'PY'
           import importlib.util, json, semgen
-          from semgen import SemgenEngine, Settings, load_config
+          from semgen import Settings, find_motifs, load_run
+          from importlib.resources import files
           assert importlib.util.find_spec("litestar") is None
-          cfg = load_config()
-          assert cfg.status.startswith("DRAFT")
+          assert files("semgen").joinpath("resources", "motif_policy.json").is_file()
           print(semgen.__version__, json.dumps(Settings.from_env().describe()))
           PY
           core/bin/semgen --help
-          core/bin/semgen run --help
+          core/bin/semgen construct --help
       - name: Install the wheel with the api extra and smoke-test the app
         run: |
           WHEEL=$(ls "$PWD"/dist/semgen-*.whl)
@@ -83,3 +83,18 @@ jobs:
         with:
           name: dist
           path: dist/
+
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demo-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+      - run: npm run build

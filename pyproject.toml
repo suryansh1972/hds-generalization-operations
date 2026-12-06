@@ -1,7 +1,8 @@
 [project]
 name = "semgen"
-version = "0.1.0"
-description = "Deterministic symbolic generalization of small clinical graph motifs over SNOMED CT"
+version = "0.2.0"
+description = "Knowledge-enriched clinical patient motifs from FHIR patient records (SNOMED CT, UMLS, OptimusKG), with attribute removal"
+keywords = ["clinical", "FHIR", "knowledge graph", "SNOMED CT", "OptimusKG", "patient motifs"]
 readme = "README.md"
 requires-python = ">=3.12"
 classifiers = [
@@ -15,7 +16,6 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.10",
-    "pyyaml>=6",
     "polars>=1.19",
 ]
 
@@ -26,19 +26,21 @@ api = [
     "uvicorn>=0.30",
 ]
 
+[project.urls]
+Repository = "https://github.com/suryansh1972/hds-generalization-operations"
+
 [project.scripts]
 semgen = "semgen.cli:main"
 
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "hypothesis>=6",
+    "pyyaml>=6",            # tests/test_no_hardcoding.py reads its exemption list
     "httpx>=0.27",          # Litestar's TestClient
     "litestar>=2.25,<3",
     "uvicorn>=0.30",
     "ruff>=0.6",
     "mypy>=1.11",
-    "types-PyYAML",
     "build>=1.2",
 ]
 
@@ -50,8 +52,7 @@ build-backend = "hatchling.build"
 packages = ["src/semgen"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/semgen", "tests", "README.md", "pyproject.toml", ".env.example"]
-exclude = ["tests/fixtures/golden/real_*", "tests/fixtures/golden/head/real_*", "data", "runs"]
+include = ["src/semgen", "tests", "docs/motif-pipeline.md", "README.md", "CHANGELOG.md", "pyproject.toml", ".env.example"]
 
 [tool.pytest.ini_options]
 markers = [
@@ -79,10 +80,10 @@ known-first-party = ["semgen", "tests"]
 
 [tool.mypy]
 python_version = "3.12"
-# CI gates the application layer (engine, settings, config, context, interfaces, export, CLI, API). The research
-# modules still have Optional-narrowing findings (see README "Known limitations"); run `mypy src/semgen` to see them.
-files = ["src/semgen/engine.py", "src/semgen/settings.py", "src/semgen/config.py", "src/semgen/context.py",
-         "src/semgen/interfaces.py", "src/semgen/export.py", "src/semgen/cli.py", "src/semgen/api"]
+# Every module except the preserved normative-bucketing algorithm (refrange.py), whose Optional narrowing predates
+# this gate and is kept unchanged on purpose.
+files = ["src/semgen"]
+exclude = ["src/semgen/refrange\\.py$"]
 follow_imports = "silent"
 ignore_missing_imports = true
 warn_unused_ignores = true

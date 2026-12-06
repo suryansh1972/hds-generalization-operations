@@ -16,3 +16,81 @@ exemptions:
   - value: "900000000000074008"
     file: src/semgen/concept_model.py
     reason: "RF2 format constant: the primitive definitionStatusId (definition status, not a clinical concept)"
+  - value: "0040280"
+    file: src/semgen/annotation.py
+    reason: "HPO frequency term HP:0040280 Obligate (100%): defines how a DIS-PHE frequency value is read (zero or positive); a value scale, not a clinical finding"
+  - value: "0040281"
+    file: src/semgen/annotation.py
+    reason: "HPO frequency term HP:0040281 Very frequent (99-80%): defines how a DIS-PHE frequency value is read (zero or positive); a value scale, not a clinical finding"
+  - value: "0040282"
+    file: src/semgen/annotation.py
+    reason: "HPO frequency term HP:0040282 Frequent (79-30%): defines how a DIS-PHE frequency value is read (zero or positive); a value scale, not a clinical finding"
+  - value: "0040283"
+    file: src/semgen/annotation.py
+    reason: "HPO frequency term HP:0040283 Occasional (29-5%): defines how a DIS-PHE frequency value is read (zero or positive); a value scale, not a clinical finding"
+  - value: "0040284"
+    file: src/semgen/annotation.py
+    reason: "HPO frequency term HP:0040284 Very rare (<4-1%): defines how a DIS-PHE frequency value is read (zero or positive); a value scale, not a clinical finding"
+  - value: "0040285"
+    file: src/semgen/annotation.py
+    reason: "HPO frequency term HP:0040285 Excluded (0%): defines how a DIS-PHE frequency value is read (zero or positive); a value scale, not a clinical finding"
+  - value: "0040279"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency subontology root HP:0040279 (Frequency), named in the retention rule's description: a value scale, not a clinical finding"
+  - value: "0040280"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency term HP:0040280 Obligate (100%) and its published range: reads a phenotype row's frequency for attribute retention only; a value scale, not a clinical finding"
+  - value: "0040281"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency term HP:0040281 Very frequent (80-99%) and its published range: reads a phenotype row's frequency for attribute retention only; a value scale, not a clinical finding"
+  - value: "0040282"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency term HP:0040282 Frequent (30-79%) and its published range: reads a phenotype row's frequency for attribute retention only; a value scale, not a clinical finding"
+  - value: "0040283"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency term HP:0040283 Occasional (5-29%) and its published range: reads a phenotype row's frequency for attribute retention only; a value scale, not a clinical finding"
+  - value: "0040284"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency term HP:0040284 Very rare (1-4%) and its published range: reads a phenotype row's frequency for attribute retention only; a value scale, not a clinical finding"
+  - value: "0040285"
+    file: src/semgen/resources/motif_policy.json
+    reason: "HPO frequency term HP:0040285 Excluded (0%) and its published range: reads a phenotype row's frequency for attribute retention only; a value scale, not a clinical finding"
+  - value: "42752001"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute (relationship type) 'Due to': names which defining relationship R4/R5 read; a relationship type, not a clinical concept"
+  - value: "47429007"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute (relationship type) 'Associated with': names which defining relationship R4/R5 read; a relationship type, not a clinical concept"
+  - value: "255234002"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute (relationship type) 'After': names which defining relationship R4/R5 read; a relationship type, not a clinical concept"
+  - value: "363702006"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute (relationship type) 'Has focus': names which defining relationship R4/R5 read; a relationship type, not a clinical concept"
+  - value: "363714003"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Interprets': names which defining relationship R6 reads (the observable a finding interprets); a relationship type, not a clinical concept"
+  - value: "363713009"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Has interpretation': names which defining relationship R6 reads; a relationship type, not a clinical concept"
+  - value: "246075003"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Causative agent': names which defining relationship the contextual-only causative relation reads; a relationship type, not a clinical concept"
+  - value: "281302008"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT qualifier value 'Above reference range': the meaning of the above_reference_interval bucket, so a reading's interpretation can be checked against the bucket; a value scale, not a clinical finding"
+  - value: "35105006"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT qualifier value 'Increased': an interpretation value equivalent in direction to above_reference_interval; a value scale, not a clinical finding"
+  - value: "281300000"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT qualifier value 'Below reference range': the meaning of the below_reference_interval bucket; a value scale, not a clinical finding"
+  - value: "1250004"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT qualifier value 'Decreased': an interpretation value equivalent in direction to below_reference_interval; a value scale, not a clinical finding"
+  - value: "738774007"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Is modification of': names which relationship gives a salt / ester its base substance; a relationship type, not a clinical concept"
+  - value: "363698007"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Finding site': a parent sufficiently defined by it alone is an anatomical grouping whose statements are not transferred; a relationship type, not a clinical concept"

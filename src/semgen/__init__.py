@@ -1,42 +1,40 @@
-"""semgen: deterministic symbolic generalization of clinical graph motifs over SNOMED CT.
+"""semgen: knowledge-enriched clinical patient motifs from FHIR patient records, followed by attribute removal.
 
-Public interface::
+Get the motifs in one call (the CLI ``semgen construct`` and the HTTP API ``POST /v1/construct`` run the same code)::
 
-    from semgen import Budget, SemgenEngine
+    import semgen
 
-    engine = SemgenEngine.from_config(rf2_dir="/path/to/SnomedCT_InternationalRF2_...")
-    result = engine.generalize(motif_dict, Budget(max_depth=2))
-    result.write("runs/")
+    motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="kg/", umls_index="umls-index/",
+                                rf2="SnomedCT_.../")          # omitted sources are read from SEMGEN_* variables
+    for motif in motifs.motifs():
+        print(motif.patient_id, [d["label"] for d in motif.diseases])
+    motifs.write("out/")                                      # run files; ``semgen.load_run("out/")`` reads them back
 
-Extend the operator set without touching semgen's code (every move is still guarded and order-proven)::
-
-    engine = engine.with_operators(engine.operators.with_operator(my_operator))
+Layers (each importable on its own): ``semgen.motifs`` (this facade), ``semgen.pipeline`` (the six stages),
+``semgen.cli``, ``semgen.api`` (HTTP, needs the ``api`` extra), ``semgen.export`` (files), ``semgen.settings``.
 """
-from semgen.bundle import CohortDefinition, MotifBundle, MotifPart, Subject
-from semgen.config import ConfigError, GenConfig, load_config
-from semgen.engine import GeneralizationResult, SemgenEngine
-from semgen.export import semgen_version
-from semgen.interfaces import (
-    Blocked,
-    BundleMove,
-    BundleOperatorResult,
-    ChangeRecord,
-    GenContext,
-    Move,
-    OperatorResult,
-    OperatorSet,
-)
-from semgen.lattice import Budget, GeneralizationOrderError, Lattice, PolicyViolation
-from semgen.model import Edge, Motif, Node
-from semgen.motif_io import MotifError
-from semgen.operators import default_operators
-from semgen.settings import Settings
+from __future__ import annotations
 
-__version__ = semgen_version()
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
+from typing import TYPE_CHECKING, Any
 
-__all__ = [
-    "Blocked", "Budget", "BundleMove", "BundleOperatorResult", "ChangeRecord", "CohortDefinition", "ConfigError",
-    "Edge", "GenConfig", "GenContext", "GeneralizationOrderError", "GeneralizationResult", "Lattice", "Motif",
-    "MotifBundle", "MotifError", "MotifPart", "Move", "Node", "OperatorResult", "OperatorSet", "PolicyViolation",
-    "SemgenEngine", "Settings", "Subject", "__version__", "default_operators", "load_config",
-]
+from semgen.settings import ConfigError, Settings
+
+try:
+    __version__ = version("semgen")
+except PackageNotFoundError:   # imported from a source tree without being installed
+    __version__ = "0+unknown"
+
+if TYPE_CHECKING:
+    from semgen.motifs import MotifSet, find_motifs, load_run
+
+_LAZY = {"find_motifs": "semgen.motifs", "load_run": "semgen.motifs", "MotifSet": "semgen.motifs"}
+
+__all__ = ["ConfigError", "MotifSet", "Settings", "__version__", "find_motifs", "load_run"]
+
+
+def __getattr__(name: str) -> Any:     # the pipeline is imported on first use, so `import semgen` stays light
+    if name in _LAZY:
+        return getattr(import_module(_LAZY[name]), name)
+    raise AttributeError(f"module 'semgen' has no attribute {name!r}")

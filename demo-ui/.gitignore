@@ -1,0 +1,5 @@
+node_modules/
+dist/
+# run outputs shown by the UI (restricted patient data: never committed)
+public/run/
+tsconfig.tsbuildinfo
