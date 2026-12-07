@@ -1,15 +1,15 @@
 """The Litestar application: health/readiness, the active policy and sources, and the pipeline as a job
 (``POST /v1/construct``), the same ``semgen.pipeline.run_construct`` the CLI runs.
 
-Every source is server-configured only: the raw and coded MIMIC FHIR directories (``SEMGEN_FHIR_RAW_DIR``,
-``SEMGEN_FHIR_CODED_DIR``), the SNOMED CT release (``SEMGEN_RF2_DIR``), the OptimusKG release
+Every source is server-configured only: the HDS coded FHIR build, the one patient data input
+(``SEMGEN_FHIR_CODED_DIR``: a directory or ``.zip``), the SNOMED CT release (``SEMGEN_RF2_DIR``), the OptimusKG release
 (``SEMGEN_OPTIMUSKG_DIR``), the UMLS index (``SEMGEN_UMLS_INDEX``) and the optional Mayo source (``SEMGEN_MAYO_DB``).
 The knowledge resources are opened once, in a background thread at startup; each is ``not_configured``, ``loading``,
 ``loaded`` or ``failed: <reason>``. ``/ready`` is 503 while a configured one is loading or failed (a configured
 source is never silently dropped).
 
 ``POST /v1/construct`` body: ``{"patients": ["<patient id>", ...] | null, "retention_reviews": [...] | null}``.
-``patients`` null runs every patient of the raw FHIR directory; an id without a bundle, a duplicate id or an invalid
+``patients`` null runs every patient of the coded build; an id without a bundle, a duplicate id or an invalid
 review is 422. The result (``GET /v1/jobs/{id}/result``) has the sections ``run_header``, ``patients``,
 ``candidates``, ``diagnoses``, ``motifs``, ``reduced_motifs``, ``relations``, ``mappings``, ``references`` and
 ``report``.
@@ -51,7 +51,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from semgen.api.jobs import ConstructResult, JobLimitExceeded, JobStore
 from semgen.concept_model import load_concept_model
 from semgen.export import construct_documents, construct_header, construct_summary, semgen_version
-from semgen.fhir import FhirError, patient_ids
+from semgen.fhir import CodedBuild, FhirError
 from semgen.knowledge import OptimusKG
 from semgen.pipeline import ConstructSources, run_construct
 from semgen.refrange import open_mayo
@@ -89,7 +89,7 @@ def is_loopback(host: str | None) -> bool:
 
 
 class ConstructIn(BaseModel):
-    """Patient ids of the server-configured raw FHIR directory (null: all) and optional reviewed retention
+    """Patient ids of the server-configured coded build (null: all) and optional reviewed retention
     decisions."""
 
     model_config = ConfigDict(extra="forbid")
@@ -147,7 +147,7 @@ def _parse_construct(raw: bytes, max_patients: int, available: list[str]) -> _Co
                 raise bad(f"patients[{i}]: duplicate patient id (also patients[{seen[pid]}])")
             seen[pid] = i
         if unknown := sorted(set(req.patients) - set(available)):
-            raise bad(f"patients: {len(unknown)} id(s) have no raw FHIR bundle")
+            raise bad(f"patients: {len(unknown)} id(s) have no bundle in the coded build")
     reviews, sha = None, None
     if req.retention_reviews is not None:
         rows = [r.model_dump(mode="json") for r in req.retention_reviews]
@@ -234,28 +234,25 @@ async def get_result(job_id: FromPath[str], jobs: NamedDependency[JobStore]) -> 
 
 async def construct(request: Request, state: State, jobs: NamedDependency[JobStore],
                     limits: NamedDependency[ApiLimits], wait: FromQuery[float] = 0.0) -> Response[dict]:
-    """Run the pipeline over server-configured MIMIC FHIR data for the requested patient ids, as a job. Loopback
+    """Run the pipeline over the server-configured coded FHIR build for the requested patient ids, as a job. Loopback
     peers only (403 otherwise). 413 oversize body, 422 invalid input, 503 a source unavailable, 429 at the in-flight
     limit; otherwise the job (202), or 200 when ``?wait=SECONDS`` saw it finish."""
     peer = request.client
     if peer is None or not is_loopback(peer.host):
         raise HTTPException(status_code=HTTP_403_FORBIDDEN, detail="construct is served to loopback peers only")
     settings: Settings = state["settings"]
-    if settings.fhir_raw_dir is None:
+    if settings.fhir_coded_dir is None:
         raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE,
-                            detail="no raw FHIR directory configured (SEMGEN_FHIR_RAW_DIR)")
+                            detail="no coded FHIR build configured (SEMGEN_FHIR_CODED_DIR)")
     raw = b"".join([chunk async for chunk in request.stream()])
     try:
-        available = await jobs.run_blocking(functools.partial(patient_ids, settings.fhir_raw_dir))
+        available = await jobs.run_blocking(lambda: CodedBuild(settings.fhir_coded_dir or "").patient_ids())
     except FhirError as e:
         raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
     inp = await jobs.run_blocking(functools.partial(_parse_construct, raw, limits.max_construct_patients, available))
     del raw
     res = _loaded(state["sources"])
-    coded = Path(settings.fhir_coded_dir) if settings.fhir_coded_dir is not None else None
-    if coded is not None and not (coded / "bundles").is_dir():
-        raise HTTPException(status_code=HTTP_503_SERVICE_UNAVAILABLE, detail="coded FHIR build has no bundles/")
-    sources = ConstructSources(fhir_raw=Path(settings.fhir_raw_dir), fhir_coded=coded, kg=res.get("optimuskg"),
+    sources = ConstructSources(fhir_coded=Path(settings.fhir_coded_dir), kg=res.get("optimuskg"),
                                umls=res.get("umls_index"), hierarchy=res.get("snomed"),
                                concept_model=res.get("concept_model"), mayo=res.get("mayo"), policy=state["policy"])
     params = {"patients": len(inp.patients) if inp.patients is not None else len(available),

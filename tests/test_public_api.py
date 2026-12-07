@@ -11,7 +11,7 @@ def world(tmp_path_factory):
 
 
 def test_find_motifs_returns_the_motifs_candidates_and_report(world):
-    ms = semgen.find_motifs(fhir_raw=world["raw"], fhir_coded=world["coded"], optimuskg=world["kg"],
+    ms = semgen.find_motifs(fhir_coded=world["coded"], optimuskg=world["kg"],
                             umls_index=world["umls"], patients=["SYN-1", "SYN-2"])
     assert ms.patients == ("SYN-1", "SYN-2")
     motifs = list(ms.motifs())
@@ -26,7 +26,7 @@ def test_find_motifs_returns_the_motifs_candidates_and_report(world):
 
 
 def test_a_written_run_reads_back_identically(world, tmp_path):
-    ms = semgen.find_motifs(fhir_raw=world["raw"], fhir_coded=world["coded"], optimuskg=world["kg"],
+    ms = semgen.find_motifs(fhir_coded=world["coded"], optimuskg=world["kg"],
                             umls_index=world["umls"], patients=["SYN-1"])
     files = ms.write(tmp_path / "run")
     assert "motifs.jsonl" in files and (tmp_path / "run" / "report.json").is_file()
@@ -39,8 +39,8 @@ def test_a_written_run_reads_back_identically(world, tmp_path):
 
 
 def test_unconfigured_input_is_an_error_not_an_empty_result(monkeypatch):
-    monkeypatch.delenv("SEMGEN_FHIR_RAW_DIR", raising=False)
-    with pytest.raises(Exception, match="no raw FHIR directory"):
+    monkeypatch.delenv("SEMGEN_FHIR_CODED_DIR", raising=False)
+    with pytest.raises(Exception, match="no coded FHIR build"):
         semgen.find_motifs()
 
 

@@ -17,7 +17,7 @@ def world(tmp_path_factory):
 
 
 def sources(w, **kw):
-    return open_sources(fhir_raw=w["raw"], fhir_coded=w["coded"], optimuskg=w["kg"], umls_index=w["umls"],
+    return open_sources(fhir_coded=w["coded"], optimuskg=w["kg"], umls_index=w["umls"],
                         hierarchy=D.hierarchy(), concept_model=D.concept_model(), **kw)
 
 
@@ -188,7 +188,7 @@ def test_deterministic_documents(world):
 
 
 def test_without_kg_or_umls_relations_are_unavailable_not_empty(world):
-    r = run_construct(open_sources(fhir_raw=world["raw"], fhir_coded=world["coded"]))
+    r = run_construct(open_sources(fhir_coded=world["coded"]))
     assert r.sources["relations_available"]["R1_phenotype"] is False and r.report["motifs"] == 0
 
 

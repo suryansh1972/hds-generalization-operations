@@ -6,7 +6,7 @@ import { buildRun, key, loadBundled, sectionsFromFiles } from "./data";
 import { GROUPS, motifGraph, motifTitle, patientGraph, type GEdge, type GNode, type Group, type View } from "./graph/build";
 import { GraphCanvas } from "./graph/GraphCanvas";
 import type { Layout } from "./graph/layout";
-import { Inspector, RelationCard } from "./panels/Inspector";
+import { Inspector, Longitudinal, RelationCard } from "./panels/Inspector";
 import { Overview } from "./panels/Overview";
 import { breadth, Chip, words } from "./panels/ui";
 import type { Candidate, Motif, Run } from "./types";
@@ -297,6 +297,8 @@ export default function App() {
                     <p className="note">Every qualified disease group: the anchor disease, the diseases recorded as due to / after it (arrows point to the cause),
                       and the recorded attributes that support them. An attribute with a number is shared by that many motifs.
                       Double-click a disease to open its motif.</p>
+                    <Longitudinal title="Derived statements without full support"
+                                  rows={(run.derived.get(patient) ?? []).filter((d) => d.status !== "verified")} />
                   </div>
                 )}
               </aside>

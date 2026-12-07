@@ -103,6 +103,13 @@ class Anchor:
     snomed: set[str] = field(default_factory=set)   # record SNOMED codes (exact or equivalent)
     cuis: set[str] = field(default_factory=set)     # record CUIs, plus the node's when the mapping is exact/equivalent
     record_cuis: set[str] = field(default_factory=set)   # the record codes' own concepts only
+    broader: set[str] = field(default_factory=set)       # HDS codes verified broader than the record's diagnosis
+
+
+def anchor_label(anchor: Anchor, terms) -> str:
+    """The node's name, except where the node is only a broader one shared by different diagnoses (then the record's)."""
+    split = anchor.key.startswith("KG:") and "|" in anchor.key
+    return (None if split else terms.name(anchor.kg_id)) or min(terms.fact_label(f) for f in anchor.facts)
 
 
 @dataclass(frozen=True)
@@ -416,7 +423,7 @@ def disease_hierarchy_relations(anchor: Anchor, a: Attributes, src: Sources) -> 
     phenotype / gene, relates nothing. The relation is semantic, not an episode statement: the diagnoses keep their own
     stays and times, and the record states whether they share a stay (``temporal``)."""
     h = src.hierarchy
-    if h is None or not anchor.snomed:
+    if h is None or not (anchor.snomed or anchor.broader):
         return []
     mine = {f.stay_id for f in anchor.facts if f.stay_id}
     out = []
@@ -424,12 +431,13 @@ def disease_hierarchy_relations(anchor: Anchor, a: Attributes, src: Sources) -> 
         if h.semantic_tag(oc) not in ("disorder", "finding"):
             continue
         theirs = {f.stay_id for f in occ if f.stay_id}
-        for s in sorted(anchor.snomed):
-            if s == oc:
+        for s in sorted(anchor.snomed | anchor.broader):
+            upward_only = s not in anchor.snomed         # a broader code: the disease is a kind of it, nothing more
+            if s == oc and not upward_only:
                 kind, direction, text = "same_concept", "equivalent", "the same SNOMED CT concept"
-            elif oc in h.ancestors(s):
+            elif oc in h.ancestors(s) or (upward_only and s == oc):
                 kind, direction, text = "is_a", "disease->other_disease", "a subtype of"
-            elif s in h.ancestors(oc):
+            elif not upward_only and s in h.ancestors(oc):
                 kind, direction, text = "is_a", "other_disease->disease", "a supertype of"
             else:
                 continue
@@ -440,7 +448,9 @@ def disease_hierarchy_relations(anchor: Anchor, a: Attributes, src: Sources) -> 
                 match="exact", source="SNOMED CT", source_ids=(f"{subtype} is_a {supertype}" if kind == "is_a"
                                                                 else f"{s} = {oc}",),
                 evidence_class="terminology_definition",
-                evidence=(f"SNOMED CT (inferred hierarchy): {_fsn(src, s)} is {text} {_fsn(src, oc)}; both recorded for "
+                evidence=((f"the record's diagnosis is narrower than the HDS code {_fsn(src, s)} (UMLS), so it is a kind of "
+                           f"it; " if upward_only else "") +
+                          f"SNOMED CT (inferred hierarchy): {_fsn(src, s)} is {text} {_fsn(src, oc)}; both recorded for "
                           f"the patient ({shared}; the diagnoses keep their own stays and times)",),
                 qualifies=True))
     return out

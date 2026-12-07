@@ -57,11 +57,12 @@ Python 3.12 or newer. `pip install -e .` installs the library and CLI only; the 
 
 | Input | Required | Used for |
 |---|---|---|
-| raw FHIR bundles `<patient>.json.gz` (`--fhir-raw`) | yes | the patient graph (source of truth) |
-| HDS coded build (`--fhir-coded`) | recommended | coded terminology overlay (kept as a separate derived layer) |
+| **HDS coded FHIR build** (`--fhir-coded`, a directory or `.zip`: `bundles/`, `derived/`, `SHA256SUMS.txt`) | yes | the only patient data: the record, its original codes, HDS codes and derived statements |
 | OptimusKG release (`--optimuskg`) | for relations and enrichment | typed phenotype / drug / disease / gene knowledge |
-| UMLS index (`--umls-index`, built once from your UMLS files) | for drug relations | terminology and MED-RT |
-| SNOMED CT RF2 release (`--rf2`, licensed) | for grouping and definitions | hierarchy, due-to / is-a / measurement definitions |
+| UMLS index (`--umls-index`, built once from your UMLS files) | for drug relations and code verification | terminology and MED-RT |
+| SNOMED CT RF2 release (`--rf2`, licensed) | for grouping, definitions and code verification | hierarchy, due-to / is-a / measurement definitions |
+
+No separate raw FHIR dataset is needed: the build keeps every original code in its `replaced-codings` extension.
 
 A source that is not configured makes its relations or enrichment *unavailable* and says so in the run header; it is never read
 as "no relation". The licensed and patient-level data stay on your machine: `.gitignore` excludes them.
@@ -73,7 +74,7 @@ as "no relation". The licensed and patient-level data stay on your machine: `.gi
 semgen umls-index --umls-dir DIR_WITH_NLM_FILES --optimuskg OPTIMUSKG_DIR --out UMLS_INDEX
 
 # every patient (or select some with --patient ID, repeatable)
-semgen construct --fhir-raw RAW --fhir-coded CODED --optimuskg OPTIMUSKG_DIR --umls-index UMLS_INDEX \
+semgen construct --fhir-coded HDS_coded_fhir.zip --optimuskg OPTIMUSKG_DIR --umls-index UMLS_INDEX \
                  --rf2 SNOMED_RF2 --out OUT --patient MIMIC-00017
 ```
 
@@ -83,7 +84,7 @@ It prints a one-line summary (patients, candidates, motifs, context nodes) and w
 ```python
 import semgen
 
-motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="optimuskg/3.2",
+motifs = semgen.find_motifs(fhir_coded="HDS_coded_fhir.zip", optimuskg="optimuskg/3.2",
                             umls_index="umls-index/", rf2="SnomedCT_InternationalRF2_.../", patients=["MIMIC-00017"])
 for m in motifs.motifs():
     print(m.patient_id, [d["label"] for d in m.diseases], len(m.members), "members")
@@ -93,11 +94,11 @@ motifs.write("out/")
 ## 4. Python library
 
 `semgen.find_motifs(...)` runs the whole pipeline and returns a `MotifSet`. Arguments you leave out are read from the
-[`SEMGEN_*` variables](#6-settings-reference); `fhir_raw` is required.
+[`SEMGEN_*` variables](#6-settings-reference); `fhir_coded` is required.
 
 | Call | Returns |
 |---|---|
-| `semgen.find_motifs(fhir_raw=, fhir_coded=, optimuskg=, umls_index=, rf2=, patients=None, retention_reviews=None)` | a `MotifSet` |
+| `semgen.find_motifs(fhir_coded=, optimuskg=, umls_index=, rf2=, patients=None, retention_reviews=None)` | a `MotifSet` |
 | `motifs.patients` | every processed patient id (including patients without a motif) |
 | `motifs.motifs(patient=None)` | every motif (of one patient, or all), a `PatientMotif`: `diseases`, `dependencies`, `possible_links`, `members`, `edges`, `enrichment`, `reference_context`, `reduced_member_ids` |
 | `motifs.reduced(motif)` | the attribute-removal projection as a dict |
@@ -128,8 +129,7 @@ Flags win over `Settings(...)` arguments, which win over the environment. semgen
 
 | Variable | Meaning |
 |---|---|
-| `SEMGEN_FHIR_RAW_DIR` | raw FHIR bundles `<patient>.json.gz` |
-| `SEMGEN_FHIR_CODED_DIR` | coded build root (`bundles/`, `SHA256SUMS.txt`) |
+| `SEMGEN_FHIR_CODED_DIR` | the HDS coded build: a directory or `.zip` |
 | `SEMGEN_OPTIMUSKG_DIR` | OptimusKG release directory |
 | `SEMGEN_UMLS_INDEX` | the index built by `semgen umls-index` |
 | `SEMGEN_RF2_DIR` | SNOMED CT RF2 release root (or its `Snapshot` directory) |
@@ -141,7 +141,8 @@ Flags win over `Settings(...)` arguments, which win over the environment. semgen
 Deterministic and all-or-nothing: `run_header.json` (versions, policy sha256, sources, input digests), `patients.jsonl`,
 `candidates.jsonl` (every recorded disease with its qualification status), `diagnoses.jsonl`, `motifs.jsonl` (complete enriched
 motifs), `reduced_motifs.jsonl`, `relations.jsonl` (every typed relation record with its status and reason), `mappings.jsonl`,
-`references.jsonl`, `report.json`. A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or `context`
+`derived_facts.jsonl` (every derived statement with its status), `references.jsonl`, `report.json`. Every clinical member
+lists its `codings` (record and HDS) and its `longitudinal` derived statements. A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or `context`
 (external knowledge or terminology).
 
 **Explorer UI** (`demo-ui/`, React + Vite, no extra dependencies): draws patients, disease groups, the clinical core / enriched /
@@ -149,7 +150,7 @@ reduced views, typed relations with their evidence, drug-interaction exposure an
 
 ```bash
 cd demo-ui && npm install
-mkdir -p public/run && cp OUT/{run_header.json,report.json,patients.jsonl,candidates.jsonl,motifs.jsonl,reduced_motifs.jsonl,relations.jsonl} public/run/
+mkdir -p public/run && cp OUT/{run_header.json,report.json,patients.jsonl,candidates.jsonl,motifs.jsonl,reduced_motifs.jsonl,relations.jsonl,derived_facts.jsonl} public/run/
 npm run dev          # http://127.0.0.1:5173   (public/run is git-ignored: patient data is never committed)
 ```
 
@@ -159,7 +160,7 @@ npm run dev          # http://127.0.0.1:5173   (public/run is git-ignored: patie
 
 | # | Stage | Module | What it does |
 |---|---|---|---|
-| 1 | Longitudinal patient graph | `fhir` | Raw FHIR bundle (source of truth) + HDS coded overlay → one longitudinal `Record` per patient: Conditions, Observations, medications, procedures, encounters/stays, times, codes, values, units, ranges, provenance. HDS codings and derived findings stay a separate derived layer. |
+| 1 | Longitudinal patient graph | `coded_build`, `fhir`, `derived` | The HDS coded build (verified against `SHA256SUMS.txt`) → one longitudinal `Record` per patient: one fact per resource with the original codes, the HDS codes and the derived findings kept apart; every `derived/` statement read and resolved against the patient's resources. |
 | 2 | Normative bucketing | `bucketing` (over `refrange`) | Below / within / above the laboratory's own reference interval; unitless value + unitless range allowed; nothing guessed or converted. Every numeric Observation gets a status: `bucketed`, `ineligible_observation_type`, `reference_source_unavailable`, `missing_laboratory_range`, `unsupported_measurement`. |
 | 3 | Terminology reconciliation | `terminology`, `umls` | Condition class from the record's own codes; disease, phenotype and ingredient resolution. Cross-reference conflicts compare nodes of the same kind only. A disease the HDS reading does not resolve is resolved independently: one unambiguous UMLS concept, exactly one disease-typed KG node stating it; a cross-reference to a **descendant** of that node is a narrower association, any other is a contradiction. A salt / ester without a drug node may use its SNOMED `Is modification of` base, unless the graph distinguishes forms of that base. |
 | 4 | Motif identification | `relations`, `grouping`, `identification` | Every recorded disease is a candidate. Typed relations to the patient's other attributes, each `qualifying`, `contextual`, `rejected` or `unresolved` with its reason. Candidate status: `qualified`, `contextual_only` or `isolated`. Qualifying disease-disease records give directed dependencies; `grouping.plan` makes the motifs. |
@@ -167,6 +168,31 @@ npm run dev          # http://127.0.0.1:5173   (public/run is git-ignored: patie
 | 6 | Attribute removal | `retention` | `attribute_retained` true / false / null with a reason for every attribute (grounded and context); the complete motif is kept and a reduced projection excludes `false`. |
 
 Then `report.summary` (every count names its unit) and `export` (deterministic files).
+
+### HDS codes (`semgen.terminology`)
+
+The record's own codes keep each diagnosis's identity. Every HDS-added SNOMED CT code on a Condition or Procedure is compared
+with them:
+
+| relation | when | used for |
+|---|---|---|
+| `original` | the record's own SNOMED CT code | reasoning |
+| `equivalent` / `equivalent_by_xref` / `equivalent_by_term` | one UMLS concept names both / the record's accepted disease node cross-references it / its fully specified name is the record's wording | reasoning |
+| `broader` | UMLS's SNOMED CT for the record is a descendant of it | only "the diagnosis is a kind of it" (upward subtype grouping) |
+| `narrower`, `unconfirmed` | ... an ancestor of it / UMLS has nothing to compare with | exposed; exploratory reference knowledge |
+| `conflicting`, `status_mismatch`, `inactive` | unrelated to UMLS's codes / a history or status record code read as a condition / not an active concept | kept for review only |
+
+Two diagnoses are never the same because HDS gave them one code, and a broader knowledge-graph node never merges two different
+diagnoses (each keeps its own identity under the node). Medication ingredient resolution is unchanged.
+
+### Derived information
+
+An HDS lab finding is compared with the Observation's own normative bucket (`agrees`, `agrees_direction_not_stated`,
+`conflicts_value_within_range`, `conflicts_direction`, `not_verifiable_no_bucket`); a contradicting one supports nothing, and
+bucketing is unchanged. A `derived/` statement ("given on more than one day", "dose raised", "abnormal on more than one day" ...)
+names no resource, so its events are found by exact HDS identity (code or `stage1-id`, else the same record wording) in its stay:
+`verified`, `summary_unverified`, `conflicting` or `source_unavailable`. Statements are attached to the attribute whose own events
+support them; they never create a relation or a motif, and a dose change says nothing about why or about any response.
 
 ### Qualifying and contextual relations (`src/semgen/resources/motif_policy.json`, sha256 in every run header)
 
@@ -291,15 +317,16 @@ uv sync && .venv/bin/python -m pytest -q && .venv/bin/ruff check src tests && .v
 (cd demo-ui && npm ci && npx tsc --noEmit && npx vitest run && npm run build)
 ```
 
-The suite runs on synthetic data. Real-data tests run when `SEMGEN_FHIR_RAW_DIR`, `SEMGEN_FHIR_CODED_DIR`, `SEMGEN_OPTIMUSKG_DIR`,
+The suite runs on synthetic data. Real-data tests run when `SEMGEN_FHIR_CODED_DIR`, `SEMGEN_OPTIMUSKG_DIR`,
 `SEMGEN_UMLS_INDEX` (and optionally `SEMGEN_RF2_DIR`, `SEMGEN_MAYO_DB`) are set; otherwise they are skipped.
 
 ## 11. Troubleshooting
 
 | Message / symptom | Cause and fix |
 |---|---|
-| `no raw FHIR directory configured` | pass `fhir_raw=` / `--fhir-raw` or set `SEMGEN_FHIR_RAW_DIR` |
-| `patient(s) without a raw bundle` | the id is not a `<id>.json.gz` file in the raw directory |
+| `no coded FHIR build configured` | pass `fhir_coded=` / `--fhir-coded` or set `SEMGEN_FHIR_CODED_DIR` |
+| `patient(s) without a bundle in the coded build` | the id is not a `bundles/<id>.json.gz` of the build |
+| `integrity failure: ...` | a file does not match `SHA256SUMS.txt`, is missing or is not listed: use an intact copy of the build |
 | `<dir> exists and is not an empty directory` | `semgen construct --out` needs a new or empty directory |
 | fewer relations than expected, `not_configured` in `run_header.json` | a source (OptimusKG, UMLS index, RF2) was not given: that part is *unavailable*, not empty |
 | `the HTTP API needs the 'api' extra` | `pip install 'semgen[api]'` |
@@ -307,6 +334,11 @@ The suite runs on synthetic data. Real-data tests run when `SEMGEN_FHIR_RAW_DIR`
 | UI shows "Open a run" | copy the run files into `demo-ui/public/run/` or choose them in the page |
 
 ## 12. Known limitations
+
+- Most HDS diagnosis codes that the record did not state itself cannot be verified (UMLS lists no SNOMED CT code for the ICD
+  concept); they are exposed but not used for qualifying reasoning.
+- Diagnoses that map only to a broader knowledge-graph node keep separate identities, which can also separate one disease
+  coded once in ICD-9 and once in ICD-10.
 
 - No relation is patient-documented: MIMIC FHIR has no `reasonReference`, `Encounter.diagnosis` or
   `Condition.evidence`; every relation is concept-level knowledge.

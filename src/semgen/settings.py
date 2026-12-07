@@ -9,7 +9,6 @@ explicitly or through the environment; nothing points into a source checkout:
 ``SEMGEN_MAYO_DB``        Mayo ``refrange.sqlite`` (optional fallback reference source for normative bucketing)
 ``SEMGEN_MAYO_TEST_MAP``  reviewed Mayo test map CSV (optional; none exists for MIMIC, so Mayo lookups block)
 ``SEMGEN_OPTIMUSKG_DIR``  OptimusKG release directory (``edges/`` and ``nodes/`` Parquet files plus ``edges.parquet``)
-``SEMGEN_FHIR_RAW_DIR``   raw MIMIC-IV FHIR bundles, one ``<patient>.json.gz`` per patient (the source of truth)
 ``SEMGEN_FHIR_CODED_DIR`` HDS coded FHIR build root (``bundles/``, ``SHA256SUMS.txt``); a derived terminology layer
 ``SEMGEN_UMLS_INDEX``     UMLS index directory built by ``semgen umls-index``
 ========================  ==========================================================================================
@@ -24,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 
 ENV = {"rf2_dir": "SEMGEN_RF2_DIR", "cache_dir": "SEMGEN_CACHE_DIR", "mayo_db": "SEMGEN_MAYO_DB",
        "mayo_test_map": "SEMGEN_MAYO_TEST_MAP", "optimuskg_dir": "SEMGEN_OPTIMUSKG_DIR",
-       "fhir_raw_dir": "SEMGEN_FHIR_RAW_DIR", "fhir_coded_dir": "SEMGEN_FHIR_CODED_DIR",
+       "fhir_coded_dir": "SEMGEN_FHIR_CODED_DIR",
        "umls_index_dir": "SEMGEN_UMLS_INDEX"}
 
 
@@ -57,7 +56,6 @@ class Settings(BaseModel):
     mayo_db: Path | None = None
     mayo_test_map: Path | None = None
     optimuskg_dir: Path | None = None
-    fhir_raw_dir: Path | None = None
     fhir_coded_dir: Path | None = None
     umls_index_dir: Path | None = None
 

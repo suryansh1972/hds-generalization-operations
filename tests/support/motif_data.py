@@ -1,4 +1,4 @@
-"""A synthetic world for the motif pipeline: raw + coded FHIR bundles, an OptimusKG release, a UMLS index and a SNOMED
+"""A synthetic world for the motif pipeline: a coded FHIR build, an OptimusKG release, a UMLS index and a SNOMED
 CT hierarchy with concept-model attributes. Every identifier is invented; nothing here is clinical data.
 
 Patient ``SYN-1`` (stays E1 <- E1b (partOf E1), E3; plus facts without encounter):
@@ -305,16 +305,15 @@ def syn3() -> list:
                   (other, [])]]
 
 
-def _bundles(pid: str, items: list) -> tuple[dict, dict]:
+def _bundle(pid: str, items: list) -> dict:
+    """The coded bundle of one synthetic patient, in the HDS build's own form."""
     patient = {"resourceType": "Patient", "id": pid, "gender": "female", "birthDate": "2050-01-01"}
-    raw, coded = [patient], [copy.deepcopy(patient)]
+    out = [patient]
     for it in items:
         if isinstance(it, dict):
-            raw.append(it)
-            coded.append(copy.deepcopy(it))
+            out.append(copy.deepcopy(it))
             continue
         r, add, *rest = it
-        raw.append(r)
         y = copy.deepcopy(r)
         key = "medicationCodeableConcept" if "medicationCodeableConcept" in y else "code"
         if add:
@@ -323,29 +322,37 @@ def _bundles(pid: str, items: list) -> tuple[dict, dict]:
         if rest and rest[0]:
             y["extension"] = [{"url": "urn:hds:fhir:derived-finding", "valueCodeableConcept": {"coding": [f]}}
                               for f in rest[0]]
-        coded.append(y)
-    wrap = lambda rs: {"resourceType": "Bundle", "type": "collection",  # noqa: E731
-                       "entry": [{"fullUrl": f"urn:uuid:{r['id']}", "resource": r} for r in rs]}
-    return wrap(raw), wrap(coded)
+        out.append(y)
+    return {"resourceType": "Bundle", "type": "collection",
+            "entry": [{"fullUrl": f"urn:uuid:{r['id']}", "resource": r} for r in out]}
 
 
-def write_fhir(root: Path, patients: list | None = None) -> tuple[Path, Path]:
-    """Raw directory and coded build root (with ``bundles/``, ``SHA256SUMS.txt`` and ``manifest.json``)."""
-    raw_dir, coded = root / "raw", root / "coded"
+def derived_fact(kind: str, system: str | None, code: str | None, stay: str | None, *stage1: str,
+                 words: str | None = None) -> dict:
+    """One row of a ``derived/<patient>.json.gz`` file."""
+    concept = f"words:{words}" if words else f"{'SCTID' if system == SCT else 'HP'}:{code}"
+    return {"stay": stay or "record (no stay named)", "fact": f"{kind}|{concept}", "words_only": bool(words),
+            "code": None if words else {"system": system, "code": code}, "rule": "synthetic rule",
+            "stage1_ids": list(stage1) or ([f"words:{words}"] if words else [])}
+
+
+def write_fhir(root: Path, patients: list | None = None, derived: dict[str, list] | None = None) -> Path:
+    """A coded build (``bundles/``, ``derived/``, ``SHA256SUMS.txt``, ``manifest.json``): the only patient input."""
+    coded = root / "coded"
     (coded / "bundles").mkdir(parents=True)
-    raw_dir.mkdir(parents=True)
+    (coded / "derived").mkdir()
     sums = []
     for pid, items in patients or [syn1(), syn2(), syn3()]:
-        r, c = _bundles(pid, items)
-        (raw_dir / f"{pid}.json.gz").write_bytes(gzip.compress(json.dumps(r).encode(), mtime=0))
-        data = gzip.compress(json.dumps(c).encode(), mtime=0)
-        (coded / "bundles" / f"{pid}.json.gz").write_bytes(data)
-        sums.append(f"{hashlib.sha256(data).hexdigest()}  bundles/{pid}.json.gz")
+        for folder, doc in (("bundles", _bundle(pid, items)),
+                            ("derived", {"patient": pid, "facts": (derived or {}).get(pid, [])})):
+            data = gzip.compress(json.dumps(doc).encode(), mtime=0)
+            (coded / folder / f"{pid}.json.gz").write_bytes(data)
+            sums.append(f"{hashlib.sha256(data).hexdigest()}  {folder}/{pid}.json.gz")
     (coded / "manifest.json").write_text(json.dumps({"name": "synthetic", "created_utc": "0"}))
     (coded / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
-    return raw_dir, coded
+    return coded
 
 
 def world(root: Path) -> dict:
-    raw, coded = write_fhir(root / "fhir")
-    return {"raw": raw, "coded": coded, "kg": write_kg(root / "kg" / "3.2"), "umls": write_umls(root / "umls")}
+    coded = write_fhir(root / "fhir")
+    return {"coded": coded, "kg": write_kg(root / "kg" / "3.2"), "umls": write_umls(root / "umls")}

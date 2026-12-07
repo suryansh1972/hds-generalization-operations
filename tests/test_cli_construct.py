@@ -13,9 +13,9 @@ from tests.support import motif_data as D
 
 REPO = Path(__file__).resolve().parents[1]
 RF2 = REPO / "tests" / "fixtures" / "rf2"
-FILES = {"run_header.json", "patients.jsonl", "candidates.jsonl", "diagnoses.jsonl", "motifs.jsonl",
+FILES = {"run_header.json", "patients.jsonl", "candidates.jsonl", "diagnoses.jsonl", "derived_facts.jsonl", "motifs.jsonl",
          "reduced_motifs.jsonl", "relations.jsonl", "mappings.jsonl", "references.jsonl", "report.json"}
-REAL_ENV = {k: os.environ.get(k) for k in ("SEMGEN_FHIR_RAW_DIR", "SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
+REAL_ENV = {k: os.environ.get(k) for k in ("SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
                                            "SEMGEN_UMLS_INDEX", "SEMGEN_RF2_DIR", "SEMGEN_CACHE_DIR")}
 
 
@@ -33,7 +33,7 @@ def world(tmp_path_factory):
 
 
 def args(w, out, *extra):
-    return ["construct", "--fhir-raw", str(w["raw"]), "--fhir-coded", str(w["coded"]), "--optimuskg", str(w["kg"]),
+    return ["construct", "--fhir-coded", str(w["coded"]), "--optimuskg", str(w["kg"]),
             "--umls-index", str(w["umls"]), "--out", str(out), *extra]
 
 
@@ -44,7 +44,7 @@ def test_construct_writes_the_contract_files(world, tmp_path, capsys):
     line = capsys.readouterr().out.strip()
     assert line.startswith("patients=3 candidates=") and "patients_with_motifs=1" in line
     header = json.loads((out / "run_header.json").read_text())
-    assert header["claim"].startswith("research candidates") and header["policy_version"] == "motif-policy-3"
+    assert header["claim"].startswith("research candidates") and header["policy_version"] == "motif-policy-4"
     assert header["stages"] == ["patient_graph", "normative_bucketing", "terminology_reconciliation",
                                 "motif_identification", "enriched_motif_construction", "attribute_removal"]
     assert header["sources"]["relations_available"]["R4_snomed_disease_disease"] is False   # no --rf2: unavailable
@@ -123,10 +123,10 @@ def test_unwritable_parent_is_exit_1_before_pipeline(world, tmp_path, monkeypatc
     assert code == 1 and "not writable" in capsys.readouterr().err and called == []
 
 
-def test_missing_raw_directory_is_exit_1(tmp_path, capsys):
-    assert cli.main(["construct", "--fhir-raw", str(tmp_path / "nope"), "--out", str(tmp_path / "o")]) == 1
+def test_missing_coded_build_is_exit_1(tmp_path, capsys):
+    assert cli.main(["construct", "--fhir-coded", str(tmp_path / "nope"), "--out", str(tmp_path / "o")]) == 1
     assert cli.main(["construct", "--out", str(tmp_path / "o")]) == 1            # not configured at all
-    assert "SEMGEN_FHIR_RAW_DIR" in capsys.readouterr().err
+    assert "SEMGEN_FHIR_CODED_DIR" in capsys.readouterr().err
 
 
 def test_broken_kg_is_exit_1(world, tmp_path, capsys):
@@ -169,7 +169,7 @@ def test_cli_and_library_run_the_same_pipeline(world, tmp_path):
     from semgen.pipeline import open_sources, run_construct
     out = tmp_path / "out"
     assert cli.main(args(world, out)) == 0
-    run = run_construct(open_sources(fhir_raw=world["raw"], fhir_coded=world["coded"], optimuskg=world["kg"],
+    run = run_construct(open_sources(fhir_coded=world["coded"], optimuskg=world["kg"],
                                      umls_index=world["umls"]))
     docs = construct_documents(run, construct_header(run, patient_filter=None, kg=None))
     assert [json.loads(x) for x in (out / "motifs.jsonl").read_text().splitlines()] == json.loads(
@@ -179,9 +179,9 @@ def test_cli_and_library_run_the_same_pipeline(world, tmp_path):
 
 # --- the real MIMIC-IV demo (opt-in; restricted data never in the repository) ------------------------------------
 def test_real_mimic_invariants(tmp_path, monkeypatch):
-    if not all(REAL_ENV[k] for k in ("SEMGEN_FHIR_RAW_DIR", "SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
+    if not all(REAL_ENV[k] for k in ("SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
                                      "SEMGEN_UMLS_INDEX")):
-        pytest.skip("real data not configured (SEMGEN_FHIR_RAW_DIR, SEMGEN_FHIR_CODED_DIR, SEMGEN_OPTIMUSKG_DIR, "
+        pytest.skip("real data not configured (SEMGEN_FHIR_CODED_DIR, SEMGEN_OPTIMUSKG_DIR, "
                     "SEMGEN_UMLS_INDEX; optional SEMGEN_RF2_DIR)")
     for k, v in REAL_ENV.items():
         if v:
