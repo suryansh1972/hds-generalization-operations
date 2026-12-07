@@ -1,80 +1,97 @@
-"""FHIR ingestion (semgen.fhir) and the normative-bucketing adapter (semgen.bucketing)."""
+"""FHIR ingestion of the HDS coded build (semgen.coded_build, semgen.fhir) and the normative-bucketing adapter."""
 import gzip
 import json
+import shutil
+import zipfile
 
 import pytest
 
 from semgen.bucketing import bucket
-from semgen.fhir import FhirError, load_record, patient_ids, verify_coded_build
+from semgen.fhir import CodedBuild, FhirError, load_record
 from tests.support import motif_data as D
 
 
 @pytest.fixture(scope="module")
 def fhir(tmp_path_factory):
-    return D.write_fhir(tmp_path_factory.mktemp("fhir"))
+    derived = {"SYN-1": [D.derived_fact("given on more than one day", D.SCT, D.MET, "E1", "CHEMBL_MET"),
+                         D.derived_fact("dose raised", None, None, None, words="k phos")]}
+    return D.write_fhir(tmp_path_factory.mktemp("fhir"), derived=derived)
 
 
-def test_record_keeps_raw_codes_values_ranges_and_stays(fhir):
-    raw, coded = fhir
-    r = load_record(raw, "SYN-1", coded)
-    f = {x.fact_id: x for x in r.facts}
+def record(fhir, pid="SYN-1"):
+    return load_record(CodedBuild(fhir), pid)
+
+
+def test_original_codes_are_recovered_from_the_build_and_hds_codes_stay_apart(fhir):
+    f = {x.fact_id: x for x in record(fhir).facts}
     c1 = f["Condition/c1"]
-    assert [(c.system, c.code) for c in c1.raw_codings] == [(D.ICD10, "E11.9")]    # raw is the record
-    assert [(a.code, a.stage1_ids) for a in c1.added] == [(D.T2DM, ("MONDO_T2DM",))]   # HDS reading kept apart
+    assert [(c.system, c.code) for c in c1.raw_codings] == [(D.ICD10, "E11.9")]    # from replaced-codings
+    assert [(a.code, a.stage1_ids, a.rule) for a in c1.added] == [(D.T2DM, ("MONDO_T2DM",), "synthetic rule")]
+    assert [(c.system, c.code) for c in f["Condition/c5"].raw_codings] == [(D.ICD10, "N18.9"), (D.SCT, D.CKD)]  # untouched
+    assert not f["Condition/c5"].added
+    assert len([x for x in record(fhir).facts if x.source_ref == "Condition/c1"]) == 1   # one event, several codings
     o1 = f["Observation/o1"]
     assert (o1.value.value, o1.value.unit, o1.reference_range.low, o1.reference_range.high) == (250, "mg/dL", 70, 100)
     assert f["Condition/c3"].encounter_id == "E1b" and f["Condition/c3"].stay_id == "E1"   # partOf followed to the root
     assert f["Observation/o3"].stay_id is None and f["Observation/o3"].encounter_id is None
     finding = f["Observation/o1#finding/http://purl.obolibrary.org/obo/hp.owl|HP:HYPERGLY"]
-    assert finding.kind == "finding" and finding.layer == "coded" and finding.source_ref == "Observation/o1"
-    assert set(r.source_sha256) == {"raw", "coded"}
+    assert finding.kind == "finding" and finding.layer == "hds_derived" and finding.source_ref == "Observation/o1"
+    assert set(record(fhir).source_sha256) == {"bundle", "derived"}
 
 
-def test_raw_only_has_no_hds_readings(fhir):
-    r = load_record(fhir[0], "SYN-1")
-    assert all(not f.added for f in r.facts) and not r.of_kind("finding")
+def test_every_derived_fact_is_read_including_words_only(fhir):
+    d = record(fhir).derived
+    assert [(x.kind, x.system, x.code, x.words_only, x.stay_id) for x in d] == [
+        ("given on more than one day", D.SCT, D.MET, False, "E1"), ("dose raised", None, None, True, None)]
+    assert d[1].concept == "words:k phos" and d[0].derived_id != d[1].derived_id
+    assert record(fhir, "SYN-2").derived == ()
 
 
 def test_unresolved_references_are_reported_not_invented(fhir):
-    r = load_record(fhir[0], "SYN-3", fhir[1])
+    r = record(fhir, "SYN-3")
     assert ("Condition/g1", "encounter", "Encounter/MISSING not in bundle") in r.unresolved
     g1 = next(f for f in r.facts if f.fact_id == "Condition/g1")
     assert g1.stay_id is None and g1.encounter_id == "MISSING"
     assert "Condition/x1" not in {f.fact_id for f in r.facts}                   # another subject: not a fact
 
 
-def test_overlay_must_match_the_raw_bundle(fhir, tmp_path):
-    raw, coded = fhir
-    b = json.loads(gzip.decompress((coded / "bundles" / "SYN-2.json.gz").read_bytes()))
-    b["entry"].reverse()
+def test_a_zip_archive_reads_like_the_directory(fhir, tmp_path):
+    archive = tmp_path / "build.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for p in sorted(fhir.rglob("*")):
+            if p.is_file():
+                z.write(p, f"HDS_build/{p.relative_to(fhir)}")
+        z.writestr("__MACOSX/HDS_build/._SHA256SUMS.txt", "x")
+    z_build, d_build = CodedBuild(archive), CodedBuild(fhir)
+    assert z_build.patient_ids() == d_build.patient_ids() == ["SYN-1", "SYN-2", "SYN-3"]
+    assert z_build.verify() == d_build.verify()
+    assert load_record(z_build, "SYN-1") == load_record(d_build, "SYN-1")
+
+
+def test_every_listed_file_is_verified_and_failures_are_reported(fhir, tmp_path):
+    assert CodedBuild(fhir).verify()["files_verified"] == 6
     bad = tmp_path / "coded"
-    (bad / "bundles").mkdir(parents=True)
-    (bad / "bundles" / "SYN-2.json.gz").write_bytes(gzip.compress(json.dumps(b).encode()))
-    with pytest.raises(FhirError, match="does not list the raw bundle's resources in order"):
-        load_record(raw, "SYN-2", bad)
+    shutil.copytree(fhir, bad)
+    (bad / "bundles" / "SYN-2.json.gz").write_bytes(b"x")
+    (bad / "derived" / "SYN-3.json.gz").unlink()
+    (bad / "derived" / "SYN-9.json.gz").write_bytes(gzip.compress(json.dumps({"patient": "SYN-9", "facts": []}).encode()))
+    with pytest.raises(FhirError) as e:
+        CodedBuild(bad).verify()
+    msg = str(e.value)
+    assert "bundles/SYN-2.json.gz (checksum mismatch)" in msg and "derived/SYN-3.json.gz (missing)" in msg
+    assert "derived/SYN-9.json.gz (not listed)" in msg
 
 
-def test_coded_checksums_verified(fhir):
-    raw, coded = fhir
-    assert verify_coded_build(coded)["files_verified"] == 3
-    p = coded / "bundles" / "SYN-2.json.gz"
-    keep = p.read_bytes()
-    p.write_bytes(keep + b"x")
-    try:
-        with pytest.raises(FhirError, match="checksum mismatch"):
-            verify_coded_build(coded)
-    finally:
-        p.write_bytes(keep)
-
-
-def test_patient_ids_and_invalid_ids(fhir):
-    assert patient_ids(fhir[0]) == ["SYN-1", "SYN-2", "SYN-3"]
+def test_patient_ids_and_invalid_ids(fhir, tmp_path):
+    assert CodedBuild(fhir).patient_ids() == ["SYN-1", "SYN-2", "SYN-3"]
     with pytest.raises(FhirError):
-        load_record(fhir[0], "../x")
+        load_record(CodedBuild(fhir), "../x")
+    with pytest.raises(FhirError, match="not found"):
+        CodedBuild(tmp_path / "nope")
 
 
 def test_bucketing_uses_the_lab_range_and_never_changes_the_fact(fhir):
-    f = {x.fact_id: x for x in load_record(fhir[0], "SYN-1").facts}
+    f = {x.fact_id: x for x in record(fhir).facts}
     o1, o2 = f["Observation/o1"], f["Observation/o2"]
     b1 = bucket(o1)
     assert b1.bucket == "above_reference_interval" and b1.range_source == "result" and b1.prov == "derived"
@@ -86,7 +103,7 @@ def test_bucketing_blocks_without_range_or_on_unit_mismatch(fhir):
     from dataclasses import replace
 
     from semgen.fhir import Range
-    o1 = next(x for x in load_record(fhir[0], "SYN-1").facts if x.fact_id == "Observation/o1")
+    o1 = next(x for x in record(fhir).facts if x.fact_id == "Observation/o1")
     assert bucket(replace(o1, reference_range=None)).blocked_reason == "mayo_unavailable"   # no guessed range
     mism = replace(o1, reference_range=Range(70, 100, "mmol/L", "mmol/L"))
     assert bucket(mism).blocked_reason == "result_range_unverified"                         # no unit conversion
@@ -96,7 +113,7 @@ def test_unitless_value_with_unitless_laboratory_range_is_bucketed(fhir):
     from dataclasses import replace
 
     from semgen.fhir import Quantity, Range
-    o1 = next(x for x in load_record(fhir[0], "SYN-1").facts if x.fact_id == "Observation/o1")
+    o1 = next(x for x in record(fhir).facts if x.fact_id == "Observation/o1")
     inr = replace(o1, value=Quantity(1.6, None), reference_range=Range(0.9, 1.1, None, None), category=("laboratory",))
     b = bucket(inr)
     assert (b.status, b.bucket, b.range_source) == ("bucketed", "above_reference_interval", "result")
@@ -111,7 +128,7 @@ def test_unitless_value_with_unitless_laboratory_range_is_bucketed(fhir):
 
 def test_bucket_status_distinguishes_why_there_is_no_bucket(fhir):
     from dataclasses import replace
-    o1 = next(x for x in load_record(fhir[0], "SYN-1").facts if x.fact_id == "Observation/o1")
+    o1 = next(x for x in record(fhir).facts if x.fact_id == "Observation/o1")
     lab = replace(o1, reference_range=None, category=("laboratory",))
     charted = replace(o1, reference_range=None, category=("Routine Vital Signs",))
     assert bucket(lab).status == "reference_source_unavailable"       # laboratory result, no fallback configured

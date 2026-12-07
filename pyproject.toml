@@ -1,6 +1,6 @@
 [project]
 name = "semgen"
-version = "0.2.0"
+version = "0.3.0"
 description = "Knowledge-enriched clinical patient motifs from FHIR patient records (SNOMED CT, UMLS, OptimusKG), with attribute removal"
 keywords = ["clinical", "FHIR", "knowledge graph", "SNOMED CT", "OptimusKG", "patient motifs"]
 readme = "README.md"

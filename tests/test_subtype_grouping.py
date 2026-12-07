@@ -52,9 +52,9 @@ def syn_roles(order):
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
     root = tmp_path_factory.mktemp("sub")
-    raw, coded = D.write_fhir(root / "fhir", [syn_same_stay(), syn_apart(), syn_siblings(), syn_bare(), syn_roles("assoc_first"),
+    coded = D.write_fhir(root / "fhir", [syn_same_stay(), syn_apart(), syn_siblings(), syn_bare(), syn_roles("assoc_first"),
                                                           syn_roles("after_first")])
-    srcs = open_sources(fhir_raw=raw, fhir_coded=coded, optimuskg=D.write_kg(root / "kg" / "3.2"),
+    srcs = open_sources(fhir_coded=coded, optimuskg=D.write_kg(root / "kg" / "3.2"),
                         umls_index=D.write_umls(root / "umls"), hierarchy=D.hierarchy(), concept_model=D.concept_model())
     return run_construct(srcs)
 

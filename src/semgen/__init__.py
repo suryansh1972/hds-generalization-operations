@@ -4,7 +4,7 @@ Get the motifs in one call (the CLI ``semgen construct`` and the HTTP API ``POST
 
     import semgen
 
-    motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="kg/", umls_index="umls-index/",
+    motifs = semgen.find_motifs(fhir_coded="HDS_coded_fhir.zip", optimuskg="kg/", umls_index="umls-index/",
                                 rf2="SnomedCT_.../")          # omitted sources are read from SEMGEN_* variables
     for motif in motifs.motifs():
         print(motif.patient_id, [d["label"] for d in motif.diseases])

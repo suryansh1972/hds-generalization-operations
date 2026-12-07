@@ -20,7 +20,7 @@ pytestmark = pytest.mark.api
 REPO = Path(__file__).resolve().parents[1]
 RF2 = REPO / "tests" / "fixtures" / "rf2"
 LOOPBACK, REMOTE = ("127.0.0.1", 123), ("10.0.0.1", 123)
-SECTIONS = {"run_header", "patients", "candidates", "diagnoses", "motifs", "reduced_motifs", "relations", "mappings",
+SECTIONS = {"run_header", "patients", "candidates", "diagnoses", "derived_facts", "motifs", "reduced_motifs", "relations", "mappings",
             "references", "report"}
 
 
@@ -48,7 +48,7 @@ def peer_client(app, peer=LOOPBACK) -> TestClient:
 
 
 def settings_for(world, tmp_path, **kw) -> Settings:
-    return Settings(cache_dir=tmp_path, fhir_raw_dir=world["raw"], fhir_coded_dir=world["coded"], **kw)
+    return Settings(cache_dir=tmp_path, fhir_coded_dir=world["coded"], **kw)
 
 
 def make_client(engine, world, tmp_path, *, knowledge=None, limits=None, expose=True, peer=LOOPBACK, settings=None):
@@ -85,7 +85,7 @@ def test_construct_roundtrip(engine, world, tmp_path, loaded):
         assert [p["patient_id"] for p in body["patients"]] == ["SYN-1", "SYN-2"]
         assert r.json()["summary"]["patients_with_motifs"] == 1
         all_ = post(c, {"patients": None}).json()
-        assert json.loads(result(c, all_))["report"]["patients"] == 3       # null: every raw bundle
+        assert json.loads(result(c, all_))["report"]["patients"] == 3       # null: every bundle of the build
 
 
 def test_identical_requests_give_identical_bytes(engine, world, tmp_path, loaded):
@@ -96,7 +96,7 @@ def test_identical_requests_give_identical_bytes(engine, world, tmp_path, loaded
 
 
 @pytest.mark.parametrize("body,detail", [
-    ({"patients": ["NOPE"]}, "no raw FHIR bundle"),
+    ({"patients": ["NOPE"]}, "no bundle"),
     ({"patients": ["SYN-1", "SYN-1"]}, "duplicate patient id"),
     ({"patients": ["SYN-1"], "extra": 1}, "extra"),
     ({"patients": "SYN-1"}, "patients"),
@@ -173,7 +173,7 @@ def test_unavailable_source_is_503(engine, world, tmp_path, ready, monkeypatch):
         gate.set()
 
 
-def test_no_raw_directory_is_503(engine, world, tmp_path):
+def test_no_coded_build_is_503(engine, world, tmp_path):
     _, c = make_client(engine, world, tmp_path, settings=Settings(cache_dir=tmp_path))
     with c:
         assert post(c, {"patients": None}).status_code == 503
@@ -190,7 +190,7 @@ def test_config_reports_policy_and_sources(engine, world, tmp_path, loaded):
     _, c = make_client(engine, world, tmp_path, knowledge=loaded)
     with c:
         cfg = c.get("/v1/config").json()
-        assert cfg["motif_policy"]["version"] == "motif-policy-3"
+        assert cfg["motif_policy"]["version"] == "motif-policy-4"
         assert cfg["sources"] == {"snomed": "not_configured", "concept_model": "not_configured",
                                   "optimuskg": "loaded", "umls_index": "loaded", "mayo": "not_configured"}
 
@@ -208,7 +208,7 @@ def test_api_equals_the_cli(world, tmp_path, monkeypatch):
         _wait(lambda: c.get("/ready").status_code == 200, timeout=120)
         got = json.loads(result(c, post(c, {"patients": None}).json()))
     out = tmp_path / "out"
-    assert cli.main(["construct", "--fhir-raw", str(world["raw"]), "--fhir-coded", str(world["coded"]),
+    assert cli.main(["construct", "--fhir-coded", str(world["coded"]),
                      "--optimuskg", str(world["kg"]), "--umls-index", str(world["umls"]), "--rf2", str(RF2),
                      "--out", str(out)]) == 0
     for path in out.iterdir():

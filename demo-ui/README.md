@@ -8,7 +8,7 @@ wrote and adds nothing to it: no node, no link, no ranking. React 18 + Vite + Ty
 ```bash
 cd demo-ui
 npm install
-mkdir -p public/run && cp OUT/{run_header.json,report.json,patients.jsonl,candidates.jsonl,motifs.jsonl,reduced_motifs.jsonl,relations.jsonl} public/run/
+mkdir -p public/run && cp OUT/{run_header.json,report.json,patients.jsonl,candidates.jsonl,motifs.jsonl,reduced_motifs.jsonl,relations.jsonl,derived_facts.jsonl} public/run/
 npm run dev          # http://127.0.0.1:5173
 ```
 

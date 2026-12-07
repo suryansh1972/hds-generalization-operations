@@ -1,7 +1,8 @@
 // Reading a run: the CLI's files (`motifs.jsonl`, ...), or the API's single result object with the same sections.
-import type { Candidate, Motif, PatientRow, Relation, Run } from "./types";
+import type { Candidate, Derived, Motif, PatientRow, Relation, Run } from "./types";
 
-export const SECTIONS = ["run_header", "report", "patients", "candidates", "motifs", "reduced_motifs", "relations"] as const;
+export const SECTIONS = ["run_header", "report", "patients", "candidates", "motifs", "reduced_motifs", "relations",
+  "derived_facts"] as const;
 export type Sections = Partial<Record<(typeof SECTIONS)[number], any>>;
 
 export const key = (patient: string, disease: string) => `${patient}\u001f${disease}`;
@@ -53,6 +54,7 @@ export function buildRun(s: Sections): Run {
     relations: new Map(relations.map((r) => [r.relation_id, r])),
     candidates: group((s.candidates ?? []) as Candidate[], (c) => c.patient_id),
     byDisease: group(relations, (r) => key(r.patient_id, r.disease_key)),
+    derived: group((s.derived_facts ?? []) as Derived[], (d) => d.patient_id ?? ""),
   };
 }
 

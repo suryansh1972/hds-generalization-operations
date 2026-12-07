@@ -148,6 +148,40 @@ def _groups(results: Sequence[PatientRun]) -> dict:
     }
 
 
+def _coding_and_derived(results: Sequence[PatientRun], motifs: list) -> dict:
+    """The coded build's own information: derived statements, HDS findings against the normative buckets, and the
+    codings of the motifs' clinical members."""
+    derived = [d for r in results for d in r.derived]
+    members = [x for mo in motifs for x in mo.members if x.codings]
+    attached = [d for mo in motifs for x in mo.members for d in x.longitudinal]
+    hds: Counter[str] = Counter()
+    for x in members:
+        if x.role == "diagnosis":
+            for c in x.codings:
+                if c["source"] == "hds_added" and c["system"].endswith("sct"):
+                    hds[f"{c['relation']} -> {c['eligibility']}"] += 1
+    return {
+        "derived_statements": len(derived),
+        "derived_statements_by_type_and_status": dict(sorted(Counter(f"{d.kind}: {d.status}" for d in derived).items())),
+        "derived_statements_by_status": dict(sorted(Counter(d.status for d in derived).items())),
+        "derived_statements_words_only": sum(1 for d in derived if d.words_only),
+        "derived_statements_same_support_as_another": sum(1 for d in derived if d.duplicate_of),
+        "derived_statements_attached_to_motif_members": len({d["derived_id"] for d in attached}),
+        "derived_attachments_by_type_and_status": dict(sorted(Counter(f"{d['kind']}: {d['status']}"
+                                                                      for d in attached).items())),
+        "hds_findings_against_normative_bucket": dict(sorted(sum((Counter(r.finding_checks) for r in results),
+                                                                 Counter()).items())),
+        "motif_diagnosis_hds_snomed_by_relation": dict(sorted(hds.items())),
+        "motif_diagnoses_with_record_snomed": sum(1 for x in members if x.role == "diagnosis" and any(
+            c["source"] == "record" and c["system"].endswith("sct") for c in x.codings)),
+        "motif_diagnoses_with_any_snomed": sum(1 for x in members if x.role == "diagnosis" and any(
+            c["system"].endswith("sct") for c in x.codings)),
+        "motif_diagnoses": sum(1 for x in members if x.role == "diagnosis"),
+        "exploratory_mapping_reference_rows": sum(len(mo.reference_context.get("exploratory_mappings", ()))
+                                                  for mo in motifs),
+    }
+
+
 def summary(results: Sequence[PatientRun]) -> dict:
     motifs = [m for r in results for m in r.motifs]
     cands = [c for r in results for c in r.candidates]
@@ -208,6 +242,7 @@ def summary(results: Sequence[PatientRun]) -> dict:
         "patients": len(results),
         "patient_graph_facts_by_kind": dict(sorted(sum((Counter(r.graph["facts_by_kind"]) for r in results),
                                                        Counter()).items())),
+        **_coding_and_derived(results, motifs),
         **_groups(results),
         **_enrichment(motifs),
         "candidates": len(cands),

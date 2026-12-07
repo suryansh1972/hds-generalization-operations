@@ -1,6 +1,6 @@
 """Command line interface (``semgen`` / ``python -m semgen``).
 
-    semgen construct --out DIR [--fhir-raw DIR] [--fhir-coded DIR] [--optimuskg DIR] [--umls-index DIR] [--rf2 DIR]
+    semgen construct --out DIR [--fhir-coded DIR|ZIP] [--optimuskg DIR] [--umls-index DIR] [--rf2 DIR]
                      [--patient ID]... [--retention-reviews FILE]
     semgen umls-index --umls-dir DIR --out DIR [--optimuskg DIR]
     semgen serve [--host H] [--port P]            (needs the ``api`` extra)
@@ -36,10 +36,8 @@ def _parser() -> argparse.ArgumentParser:
                                                             "FHIR, followed by attribute removal.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     con = sub.add_parser("construct", help="run the motif pipeline over FHIR patient bundles")
-    con.add_argument("--fhir-raw", type=Path, default=None,
-                     help="raw FHIR bundle directory, <patient>.json.gz (default: SEMGEN_FHIR_RAW_DIR)")
     con.add_argument("--fhir-coded", type=Path, default=None,
-                     help="HDS coded FHIR build root (default: SEMGEN_FHIR_CODED_DIR; none: no HDS readings)")
+                     help="HDS coded FHIR build, a directory or .zip: the patient data (default: SEMGEN_FHIR_CODED_DIR)")
     con.add_argument("--out", type=Path, required=True, help="output directory: must be new or empty")
     con.add_argument("--optimuskg", type=Path, default=None,
                      help="OptimusKG release (default: SEMGEN_OPTIMUSKG_DIR; none: KG relations and enrichment "
@@ -77,7 +75,7 @@ def _construct(args: argparse.Namespace) -> int:
             raise ConfigError(f"retention reviews {args.retention_reviews}: {e}") from e
         reviews_sha = hashlib.sha256(data).hexdigest()
     sources = open_sources(
-        fhir_raw=args.fhir_raw or s.fhir_raw_dir, fhir_coded=args.fhir_coded or s.fhir_coded_dir,
+        fhir_coded=args.fhir_coded or s.fhir_coded_dir,
         optimuskg=args.optimuskg or s.optimuskg_dir, umls_index=args.umls_index or s.umls_index_dir,
         rf2=args.rf2 or s.rf2_dir, cache_dir=s.cache_dir, mayo_db=s.mayo_db, mayo_test_map=s.mayo_test_map)
     run = run_construct(sources, args.patient, reviews)

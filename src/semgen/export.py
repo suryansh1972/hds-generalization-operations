@@ -2,7 +2,8 @@
 
 Files: ``run_header.json`` (versions, policy, sources, input digests), ``patients.jsonl`` (patient graph summary,
 candidate and bucketing counts), ``candidates.jsonl`` (every recorded disease candidate with its qualification
-status), ``diagnoses.jsonl`` (one assessment per recorded Condition), ``motifs.jsonl`` (complete knowledge-enriched
+status), ``diagnoses.jsonl`` (one assessment per recorded Condition), ``derived_facts.jsonl`` (every derived statement of the
+coded build with its status and support), ``motifs.jsonl`` (complete knowledge-enriched
 motifs with asserted / derived / context members, supporting relations and retention decisions),
 ``reduced_motifs.jsonl`` (the attribute-removal projection of each motif), ``relations.jsonl`` (every typed relation
 record with its status), ``mappings.jsonl`` (terminology resolutions), ``references.jsonl`` (unresolvable
@@ -49,7 +50,8 @@ def reduced_motif(m: PatientMotif) -> dict:
             transferred.setdefault(x.merged_into, []).append(
                 {"member_id": x.member_id, "label": x.label, "concept": x.concept, "prov": x.prov,
                  "reason": x.retention_reason, "supporting": list(x.supporting), "codes": list(x.codes),
-                 "source_fact_ids": list(x.source_fact_ids), "kg_edges": list(x.context.get("kg_edges", ()))})
+                 "source_fact_ids": list(x.source_fact_ids), "kg_edges": list(x.context.get("kg_edges", ())),
+                 "codings": list(x.codings), "longitudinal": list(x.longitudinal)})
     return {"motif_id": m.motif_id, "patient_id": m.patient_id, "disease_key": m.disease_key,
             "disease_label": m.disease_label, "diseases": list(m.diseases), "dependencies": list(m.dependencies),
             "reduced_qualifies": m.reduced_qualifies,
@@ -122,6 +124,7 @@ def construct_documents(run: ConstructRun, header: dict) -> dict[str, list[dict]
                       "observations_by_bucket_status": p.bucket_status, "buckets": p.bucket_counts} for p in ps],
         "candidates": [dump(c) for p in ps for c in p.candidates],
         "diagnoses": [dump(d) for p in ps for d in p.diagnoses],
+        "derived_facts": [dump(d) for p in ps for d in p.derived],
         "motifs": [dump(m) for p in ps for m in p.motifs],
         "reduced_motifs": [reduced_motif(m) for p in ps for m in p.motifs],
         "relations": [dump(r) for p in ps for r in p.relations],

@@ -2,7 +2,7 @@
 // provenance, attribute-removal decisions. Everything comes from the run files.
 import type { GEdge, GNode } from "../graph/build";
 import { GROUPS } from "../graph/build";
-import type { Member, Motif, ReducedMotif, Relation } from "../types";
+import type { Coding, Derived, Member, Motif, ReducedMotif, Relation } from "../types";
 import { Chip, Facts, Section, words } from "./ui";
 
 const day = (t: string | null | undefined) => (t ? t.slice(0, 10) : "no time");
@@ -131,6 +131,45 @@ function MedicationDetail({ m }: { m: Member }) {
   );
 }
 
+const SYSTEM: Record<string, string> = {
+  "http://snomed.info/sct": "SNOMED CT", "http://hl7.org/fhir/sid/icd-9-cm": "ICD-9-CM", "http://hl7.org/fhir/sid/icd-10-cm": "ICD-10-CM",
+  "http://loinc.org": "LOINC", "http://www.nlm.nih.gov/research/umls/rxnorm": "RxNorm", "http://hl7.org/fhir/sid/ndc": "NDC",
+  "http://purl.obolibrary.org/obo/hp.owl": "HPO", "http://www.cms.gov/Medicare/Coding/ICD10": "ICD-10-PCS",
+};
+const systemName = (s: string) => SYSTEM[s] ?? s.split("/").pop() ?? s;
+
+/** the record's own codes first, then what HDS added and how far it may be used */
+export function Codings({ codings }: { codings: Coding[] }) {
+  const rows = [...codings].sort((a, b) => Number(a.source !== "record") - Number(b.source !== "record") || a.system.localeCompare(b.system));
+  const tone = (c: Coding) => (c.source === "record" || c.eligibility === "reasoning" ? "ok" : c.eligibility === "excluded" ? "bad" : "warn");
+  return (
+    <Section title="Codes (record and HDS)" count={rows.length} open={rows.length <= 8}>
+      <ul className="plain">{rows.slice(0, 40).map((c) => (
+        <li key={`${c.system}|${c.code}|${c.source}|${c.relation}`} title={[c.rule, ...(c.verification ?? [])].filter(Boolean).join(" · ")}>
+          <b>{systemName(c.system)} {c.code}</b>{" "}
+          <Chip tone={tone(c)}>{c.source === "record" ? "record" : words(c.relation)}</Chip>
+          <div className="muted">{c.source === "record" ? c.display ?? "" : `${words(c.source)} · ${words(c.eligibility)}`}</div>
+        </li>))}</ul>
+      {rows.length > 40 && <div className="muted">first 40 of {rows.length}</div>}
+    </Section>
+  );
+}
+
+/** what the coded build's derived statements say about this member, and whether the record shows it */
+export function Longitudinal({ rows, title = "Over time (derived)" }: { rows: Derived[]; title?: string }) {
+  return (
+    <Section title={title} count={rows.length} open={rows.length <= 6}>
+      <ul className="plain">{rows.slice(0, 40).map((d) => (
+        <li key={d.derived_id}>
+          <b>{d.kind}</b> <Chip tone={d.status === "verified" ? "ok" : d.status === "conflicting" ? "bad" : "warn"}>{words(d.status)}</Chip>
+          <div className="muted">{d.concept}{d.first_time ? ` · ${day(d.first_time)} to ${day(d.last_time)}` : ""} · {d.reason}</div>
+          {d.dose_changes.map((c, i) => <div key={i} className="evidence">{c.from} → {c.to} {c.unit} ({day(c.from_time)} → {day(c.to_time)})</div>)}
+        </li>))}</ul>
+      {rows.length > 40 && <div className="muted">first 40 of {rows.length}</div>}
+    </Section>
+  );
+}
+
 function NodeDetail({ node, motif, relations, onOpenMotif }: {
   node: GNode; motif: Motif; relations: Map<string, Relation>; onOpenMotif?: (id: string) => void;
 }) {
@@ -158,12 +197,14 @@ function NodeDetail({ node, motif, relations, onOpenMotif }: {
           ["Mapping", words(m.mapping_status)],
           ["Source records", m.source_fact_ids?.length || undefined],
           ["When", m.temporal && Object.entries(m.temporal).map(([k, n]) => `${n} ${words(k)}`).join(", ")],
-          ["Codes", m.codes?.length ? m.codes.slice(0, 6).map((c) => c.split("/").pop()).join(", ") : undefined],
+          ["Codes", !m.codings?.length && m.codes?.length ? m.codes.slice(0, 6).map((c) => c.split("/").pop()).join(", ") : undefined],
         ]} />
       )}
       {info?.status === "stated" && (
         <p className="info">P(finding | disease) {info.probability.join("–")} · self-information {info.bits.join("–")} bits</p>
       )}
+      {(m?.codings?.length ?? 0) > 0 && node.group !== "results" && <Codings codings={m.codings!} />}
+      {(m?.longitudinal?.length ?? 0) > 0 && <Longitudinal rows={m.longitudinal!} />}
       {node.group === "medication" && m && <MedicationDetail m={m} />}
       {results && (
         <Section title="Measured values" count={measured.length} open>

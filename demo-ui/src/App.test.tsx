@@ -27,6 +27,10 @@ describe("app", () => {
     expect(screen.getByText("Other episode disease")).toBeTruthy();               // the possible link, not merged
     fireEvent.click(screen.getByRole("button", { name: "Synthdrug" }));
     expect(screen.getByText("broader support")).toBeTruthy();
+    expect(screen.getByText("SNOMED CT 1")).toBeTruthy();                         // HDS code, apart from the record's
+    expect(screen.getByText("RxNorm 111")).toBeTruthy();
+    expect(screen.getByText("dose raised")).toBeTruthy();
+    expect(screen.getByText(/5 → 10 mg/)).toBeTruthy();
     expect(screen.getByText("synthetic evidence")).toBeTruthy();
     expect(screen.getAllByText("Synthetic disease + Related disease").length).toBeGreaterThan(0);
     expect(screen.getByText("2 diseases")).toBeTruthy();
@@ -44,6 +48,7 @@ describe("app", () => {
     fireEvent.click(screen.getByRole("button", { name: /Not qualified \(1\)/ }));
     expect(screen.getByText("Unsupported disease")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Patient map" }));
+    expect(screen.getByText("Derived statements without full support")).toBeTruthy();
     expect(graph().getByRole("button", { name: "Synthetic disease" })).toBeTruthy();
     expect(graph().getByRole("button", { name: "Related disease" })).toBeTruthy();
   });

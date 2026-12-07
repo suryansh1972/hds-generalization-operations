@@ -1,6 +1,11 @@
 {
   "_comment": "Declared motif policy (final six-stage pipeline). Identifiers of terminologies, source rules and enrichment categories only; no disease, phenotype or drug list. Its sha256 is recorded in every run header.",
-  "version": "motif-policy-3",
+  "version": "motif-policy-4",
+  "hds_mapping": {
+    "_about": "How an HDS-added SNOMED CT code may be used (semgen.terminology). A record code in these classification chapters states a history, status or external cause: an HDS code that is not one of these semantic tags is not read as that condition.",
+    "status_code_prefixes": {"ICD10CM": ["Z", "V", "W", "X", "Y"], "ICD9CM": ["V", "E"]},
+    "status_tags": ["situation", "event"]
+  },
   "condition_classes": {
     "_about": "UMLS Semantic Network roots (MRSTY TUIs, descendants via SRSTRE1 isa) and SNOMED CT semantic tags that classify a recorded Condition from the record's own codes.",
     "disease_tui_roots": [

@@ -1,18 +1,19 @@
-"""FHIR ingestion: one patient's raw MIMIC-IV FHIR bundle plus the coded overlay -> a longitudinal ``Record``.
+"""FHIR ingestion: one patient of the HDS coded FHIR build -> a longitudinal ``Record``.
 
 No clinical logic lives here: nothing is classified, bucketed, mapped or related. The module only reads what the
-bundles state and keeps where every value came from.
+build states and keeps where every value came from.
 
-- **Raw bundle** (``<raw dir>/<patient>.json.gz``, a FHIR R4 ``collection`` Bundle): the patient record and the
-  source of truth. Every Condition, Observation, Medication{Request,Administration,Dispense,Statement} and
-  Procedure becomes a ``Fact`` with its codings, values, units, reference range, category, status, time, encounter
-  and resource reference. A medication's codes are read from ``medicationCodeableConcept`` or the referenced
-  ``Medication`` resource.
-- **Coded overlay** (``<coded dir>/bundles/<patient>.json.gz``, the HDS coded build): the same entries in the same
-  order. From it only the codings marked ``urn:hds:fhir:coding-added`` (with their ``rule`` and ``stage1-id``) are
-  read, never in place of the raw codings, and each ``urn:hds:fhir:derived-finding`` becomes its own ``finding`` fact
-  (a derived interpretation of the Observation, not a patient assertion). The overlay must list exactly the raw
-  bundle's resources in the same order; otherwise ingestion fails.
+- **Bundle** (``bundles/<patient>.json.gz``, a FHIR R4 ``collection`` Bundle): the patient record. Every Condition,
+  Observation, Medication{Request,Administration,Dispense,Statement} and Procedure becomes one ``Fact`` (however many
+  codings it carries) with its values, units, reference range, category, status, time, encounter and resource
+  reference. A medication's codes are read from ``medicationCodeableConcept`` or the referenced ``Medication``.
+- **Three coding layers**, never merged: the record's **original** codings (the ``urn:hds:fhir:replaced-codings``
+  extension where HDS replaced them, else the codings HDS did not add) are ``raw_codings``; the codings marked
+  ``urn:hds:fhir:coding-added`` (with their ``rule`` and ``stage1-id``) are ``added``; each
+  ``urn:hds:fhir:derived-finding`` of an Observation is its own ``finding`` fact (a derived interpretation, not a
+  patient assertion).
+- **Derived facts** (``derived/<patient>.json.gz``): summary statements that no resource carries. Read verbatim into
+  ``Record.derived``; ``semgen.derived`` resolves what supports them.
 - **Stays**: a stay is a top-level Encounter (``Encounter.partOf`` followed to the root). A fact whose encounter
   reference is absent has no stay (``stay_id=None``); one whose encounter is not in the bundle keeps the reference,
   has no stay and is listed in ``Record.unresolved``. No encounter is ever inferred.
@@ -24,21 +25,20 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
-import re
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Literal
 
+from semgen.coded_build import CodedBuild, FhirError
+
 ADDED = "urn:hds:fhir:coding-added"
+REPLACED = "urn:hds:fhir:replaced-codings"
 FINDING = "urn:hds:fhir:derived-finding"
+__all__ = ["AddedCoding", "CodedBuild", "Coding", "DerivedFact", "Encounter", "Fact", "FhirError", "Quantity", "Range",
+           "Record", "load_record"]
 MEDICATION_TYPES = ("MedicationRequest", "MedicationAdministration", "MedicationDispense", "MedicationStatement")
 FACT_TYPES = ("Condition", "Observation", "Procedure", *MEDICATION_TYPES)
 FactKind = Literal["condition", "observation", "finding", "medication", "procedure"]
-_PATIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
-
-
-class FhirError(Exception):
-    """A bundle is missing, unreadable or inconsistent with its overlay."""
+NO_STAY = "record (no stay named)"
 
 
 @dataclass(frozen=True)
@@ -50,7 +50,7 @@ class Coding:
 
 @dataclass(frozen=True)
 class AddedCoding:
-    """A coding the coded overlay added: an HDS reading, never a patient assertion."""
+    """A coding HDS added: an HDS reading, never a patient assertion."""
 
     system: str
     code: str
@@ -94,8 +94,23 @@ class Fact:
     dose: Quantity | None = None    # medication: the recorded dose (dosage.dose or the first doseAndRate.doseQuantity)
     route: str | None = None        # medication: the recorded route code
     dose_text: str | None = None    # medication: the recorded dosage wording (often strength and form)
-    layer: Literal["raw", "coded"] = "raw"
+    layer: Literal["record", "hds_derived"] = "record"
     end_time: str | None = None     # the end of a recorded effective / performed period (None for a point in time)
+
+
+@dataclass(frozen=True)
+class DerivedFact:
+    """One statement of ``derived/<patient>.json.gz``, verbatim. It names no resource and no time."""
+
+    derived_id: str                 # "derived/<patient>#<position>"
+    kind: str                       # "given on more than one day", "dose raised", ...
+    concept: str                    # the text after "|" in the statement
+    words_only: bool
+    system: str | None
+    code: str | None
+    rule: str | None
+    stage1_ids: tuple[str, ...]
+    stay_id: str | None             # None when the statement names no stay
 
 
 @dataclass(frozen=True)
@@ -116,55 +131,38 @@ class Record:
     encounters: dict[str, Encounter]
     facts: tuple[Fact, ...]
     unresolved: tuple[tuple[str, str, str], ...]     # (resource reference, field, target or reason)
-    source_sha256: dict[str, str] = field(default_factory=dict)   # layer -> sha256 of the bundle file
+    source_sha256: dict[str, str] = field(default_factory=dict)   # file kind -> sha256
+    derived: tuple[DerivedFact, ...] = ()
 
     def of_kind(self, kind: FactKind) -> tuple[Fact, ...]:
         return tuple(f for f in self.facts if f.kind == kind)
 
 
-def _load(p: Path) -> tuple[dict, str]:
+def _read_json(build: CodedBuild, rel: str) -> tuple[Any, str]:
+    data = build.read(rel)
     try:
-        data = p.read_bytes()
-        bundle = json.loads(gzip.decompress(data) if p.suffix == ".gz" else data)
+        return json.loads(gzip.decompress(data)), hashlib.sha256(data).hexdigest()
     except (OSError, ValueError, EOFError) as e:
-        raise FhirError(f"bundle unreadable: {p.name} ({e})") from e
-    if not isinstance(bundle, dict) or bundle.get("resourceType") != "Bundle" or not isinstance(bundle.get("entry"), list):
-        raise FhirError(f"{p.name}: not a FHIR Bundle with entries")
-    return bundle, hashlib.sha256(data).hexdigest()
+        raise FhirError(f"unreadable: {rel} ({e})") from e
 
 
-def bundle_path(directory: Path, patient_id: str) -> Path:
-    if not _PATIENT_ID.fullmatch(patient_id):
-        raise FhirError(f"invalid patient id: {patient_id!r}")
-    return directory / f"{patient_id}.json.gz"
-
-
-def patient_ids(raw_dir: str | Path) -> list[str]:
-    """Every patient id with a raw bundle (``<id>.json.gz``), sorted."""
-    d = Path(raw_dir)
-    if not d.is_dir():
-        raise FhirError(f"raw FHIR directory not found: {d.name}")
-    return sorted(p.name.removesuffix(".json.gz") for p in d.glob("*.json.gz"))
-
-
-def verify_coded_build(coded_dir: str | Path) -> dict:
-    """Check every file listed in the coded build's ``SHA256SUMS.txt``; return its manifest summary."""
-    d = Path(coded_dir)
-    sums = d / "SHA256SUMS.txt"
-    if not sums.is_file():
-        raise FhirError(f"coded build {d.name}: SHA256SUMS.txt missing")
-    n = 0
-    for line in sums.read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
-        digest, name = line.split(maxsplit=1)
-        p = d / name.lstrip("*").strip()
-        if not p.is_file() or hashlib.sha256(p.read_bytes()).hexdigest() != digest:
-            raise FhirError(f"coded build {d.name}: checksum mismatch for {p.name}")
-        n += 1
-    manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8")) if (d / "manifest.json").is_file() else {}
-    return {"name": manifest.get("name"), "created_utc": manifest.get("created_utc"), "files_verified": n,
-            "sha256sums": hashlib.sha256(sums.read_bytes()).hexdigest()}
+def _derived(build: CodedBuild, patient_id: str) -> tuple[tuple[DerivedFact, ...], str | None]:
+    rel = build.member("derived", patient_id)
+    if not build.has(rel):
+        return (), None
+    doc, sha = _read_json(build, rel)
+    if not isinstance(doc, dict) or doc.get("patient") != patient_id or not isinstance(doc.get("facts"), list):
+        raise FhirError(f"{rel}: not the derived facts of {patient_id}")
+    out = []
+    for n, f in enumerate(doc["facts"]):
+        kind, _, concept = str(f.get("fact", "")).partition("|")
+        code = f.get("code") or {}
+        stay = f.get("stay")
+        out.append(DerivedFact(
+            derived_id=f"derived/{patient_id}#{n}", kind=kind, concept=concept, words_only=bool(f.get("words_only")),
+            system=code.get("system"), code=str(code["code"]) if code.get("code") is not None else None,
+            rule=f.get("rule"), stage1_ids=tuple(f.get("stage1_ids") or ()), stay_id=None if stay == NO_STAY else stay))
+    return tuple(out), sha
 
 
 def _codings(cc: Any) -> tuple[Coding, ...]:
@@ -176,6 +174,17 @@ def _codings(cc: Any) -> tuple[Coding, ...]:
 
 def _ext(o: dict, url: str) -> list[dict]:
     return [e for e in o.get("extension") or () if isinstance(e, dict) and e.get("url") == url]
+
+
+def _original(cc: Any) -> tuple[Coding, ...]:
+    """The record's own codings of a CodeableConcept: those HDS replaced (kept in the extension), plus any coding it
+    left in place. HDS codings are never among them."""
+    if not isinstance(cc, dict):
+        return ()
+    kept = tuple(c for e in _ext(cc, REPLACED) for c in _codings(e.get("valueCodeableConcept")))
+    added = {(c.get("system"), str(c.get("code"))) for c in cc.get("coding") or () if isinstance(c, dict)
+             and _ext(c, ADDED)}
+    return kept + tuple(c for c in _codings(cc) if (c.system, c.code) not in added and c not in kept)
 
 
 def _added(cc: Any) -> tuple[AddedCoding, ...]:
@@ -240,18 +249,15 @@ def _dosage(r: dict) -> tuple[Quantity | None, str | None, str | None]:
     return dose, route, text
 
 
-def load_record(raw_dir: str | Path, patient_id: str, coded_dir: str | Path | None = None) -> Record:
-    """The longitudinal record of one patient (raw bundle, plus the coded overlay when ``coded_dir`` is given)."""
-    raw, raw_sha = _load(bundle_path(Path(raw_dir), patient_id))
-    shas = {"raw": raw_sha}
-    entries = [e.get("resource") for e in raw["entry"]]
-    overlay: list[dict | None] = [None] * len(entries)
-    if coded_dir is not None:
-        coded, shas["coded"] = _load(bundle_path(Path(coded_dir) / "bundles", patient_id))
-        overlay = [e.get("resource") for e in coded["entry"]]
-        ids = lambda rs: [(r or {}).get("resourceType", "") + "/" + str((r or {}).get("id")) for r in rs]  # noqa: E731
-        if ids(overlay) != ids(entries):
-            raise FhirError(f"{patient_id}: the coded overlay does not list the raw bundle's resources in order")
+def load_record(build: CodedBuild, patient_id: str) -> Record:
+    """The longitudinal record of one patient of the coded build."""
+    rel = build.member("bundles", patient_id)
+    bundle, sha = _read_json(build, rel)
+    if not isinstance(bundle, dict) or bundle.get("resourceType") != "Bundle" or not isinstance(bundle.get("entry"), list):
+        raise FhirError(f"{rel}: not a FHIR Bundle with entries")
+    derived, derived_sha = _derived(build, patient_id)
+    shas = {"bundle": sha, **({"derived": derived_sha} if derived_sha else {})}
+    entries = [e.get("resource") for e in bundle["entry"]]
     by_ref = {f"{r['resourceType']}/{r['id']}": i for i, r in enumerate(entries) if isinstance(r, dict) and r.get("id")}
     patients = [r for r in entries if isinstance(r, dict) and r.get("resourceType") == "Patient"]
     if len(patients) != 1:
@@ -276,10 +282,10 @@ def load_record(raw_dir: str | Path, patient_id: str, coded_dir: str | Path | No
                                             (r.get("class") or {}).get("code"))
     unresolved: list[tuple[str, str, str]] = []
     facts: list[Fact] = []
-    for i, r in enumerate(entries):
+    for r in entries:
         if not isinstance(r, dict) or r.get("resourceType") not in FACT_TYPES:
             continue
-        t, ref, y = r["resourceType"], f"{r['resourceType']}/{r['id']}", overlay[i] or {}
+        t, ref = r["resourceType"], f"{r['resourceType']}/{r['id']}"
         if (r.get("subject") or {}).get("reference") != pat_ref:
             unresolved.append((ref, "subject", "not the bundle's Patient"))
             continue
@@ -293,30 +299,31 @@ def load_record(raw_dir: str | Path, patient_id: str, coded_dir: str | Path | No
                                   "category": tuple(c.code for k in _as_list(r.get("category")) for c in _codings(k)),
                                   "status": r.get("status")}
         if t in MEDICATION_TYPES:
-            cc, ycc = r.get("medicationCodeableConcept"), y.get("medicationCodeableConcept")
+            cc = r.get("medicationCodeableConcept")
             med = _ref_id(r.get("medicationReference"), "Medication")
             if cc is None and med is not None:
                 j = by_ref.get(f"Medication/{med}")
                 if j is None:
                     unresolved.append((ref, "medicationReference", f"Medication/{med} not in bundle"))
                 else:
-                    cc, ycc = entries[j].get("code"), (overlay[j] or {}).get("code")
+                    cc = entries[j].get("code")
             dose, route, dose_text = _dosage(r)
-            facts.append(Fact(fact_id=ref, kind="medication", raw_codings=_codings(cc), added=_added(ycc),
+            facts.append(Fact(fact_id=ref, kind="medication", raw_codings=_original(cc), added=_added(cc),
                               text=(cc or {}).get("text"), dose=dose, route=route, dose_text=dose_text,
                               **common))
             continue
-        cc, ycc = r.get("code"), y.get("code")
+        cc = r.get("code")
         kind: FactKind = "condition" if t == "Condition" else "observation" if t == "Observation" else "procedure"
         q = r.get("valueQuantity") or {}
         value = Quantity(float(q["value"]), q.get("unit")) if isinstance(q.get("value"), int | float) else None
-        facts.append(Fact(fact_id=ref, kind=kind, raw_codings=_codings(cc), added=_added(ycc), value=value,
+        facts.append(Fact(fact_id=ref, kind=kind, raw_codings=_original(cc), added=_added(cc), value=value,
                           value_text=r.get("valueString"), reference_range=_range(r) if kind == "observation" else None,
                           **common))
         if kind == "observation":
-            for e in _ext(y, FINDING):
+            for e in _ext(r, FINDING):
                 for a in _added(e.get("valueCodeableConcept")):
                     facts.append(Fact(fact_id=f"{ref}#finding/{a.system}|{a.code}", kind="finding", added=(a,),
-                                      layer="coded", **{**common, "category": ()}))
+                                      layer="hds_derived", **{**common, "category": ()}))
     return Record(patient_id=patient_id, gender=pat.get("gender"), birth_date=pat.get("birthDate"),
-                  encounters=encounters, facts=tuple(facts), unresolved=tuple(unresolved), source_sha256=shas)
+                  encounters=encounters, facts=tuple(facts), unresolved=tuple(unresolved), source_sha256=shas,
+                  derived=derived)

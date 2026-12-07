@@ -26,6 +26,28 @@ Nothing here is patient evidence: a ``Resolution`` states which sources say what
   node), and no KG xref of a record code names another disease node (else ``conflict``). Ambiguous record concepts are
   never combined: the recorded code stays the anchor. ``kg_broader`` does not claim that everything known about the
   broader node applies to the recorded subtype; relations through it carry the label.
+- **HDS SNOMED CT codes** (``assess_codes``): the record's codes keep the identity of a Condition or Procedure; each
+  code HDS added gets its relation to them and an eligibility for reasoning.
+
+  ==================== ===================================================================== =============
+  relation             evidence                                                              eligibility
+  ==================== ===================================================================== =============
+  equivalent           one unambiguous UMLS concept names the record code and the HDS code   reasoning
+  equivalent_by_xref   the accepted disease node of the record cross-references the HDS code reasoning
+  equivalent_by_term   the code's fully specified name is the record's own wording           reasoning
+  broader              UMLS's SNOMED CT for the record concept is a descendant of the code   broader only
+  narrower             ... is an ancestor of the code                                        exploratory
+  unconfirmed          UMLS lists no SNOMED CT code for the record concept (no verification) exploratory
+  conflicting          UMLS lists codes for the record concept, none hierarchically related  excluded
+  status_mismatch      a history / status / external-cause record code read as a condition   excluded
+  inactive             the code is not an active concept of the loaded release               excluded
+  not_assessed         no UMLS index or SNOMED CT release                                    exploratory
+  ==================== ===================================================================== =============
+
+  Only ``reasoning`` codes are the Condition's SNOMED CT identity. A ``broader only`` code says the recorded disease
+  is a kind of that concept (and of its ancestors) and nothing else: never equivalence, never its definitions. Two
+  diagnoses are never the same because HDS gave them one code. Medication substances are resolved as before
+  (``resolve_ingredients``).
 - **Condition class** from the record's own codes: UMLS semantic types of the record codes (Semantic Network
   ``isa``) and SNOMED CT semantic tags (raw SNOMED codes, or ``equivalent`` HDS SNOMED codes); roots and tags are
   declared in ``resources/motif_policy.json``.
@@ -37,6 +59,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from importlib.resources import files
 from pathlib import Path
 from typing import Any, Literal
@@ -51,6 +74,11 @@ from semgen.umls import UmlsIndex
 SAB = {"http://hl7.org/fhir/sid/icd-9-cm": "ICD9CM", "http://hl7.org/fhir/sid/icd-10-cm": "ICD10CM",
        "http://snomed.info/sct": "SNOMEDCT_US", "http://www.cms.gov/Medicare/Coding/ICD10": "ICD10PCS"}
 SNOMED = "http://snomed.info/sct"
+Eligibility = Literal["reasoning", "broader_only", "exploratory", "excluded"]
+ELIGIBILITY: dict[str, Eligibility] = {"original": "reasoning", "equivalent": "reasoning", "equivalent_by_xref": "reasoning",
+               "equivalent_by_term": "reasoning", "broader": "broader_only", "narrower": "exploratory",
+               "unconfirmed": "exploratory", "not_assessed": "exploratory", "conflicting": "excluded",
+               "status_mismatch": "excluded", "inactive": "excluded"}
 HPO_SYSTEM = "http://purl.obolibrary.org/obo/hp.owl"
 ACCEPTED = frozenset({"exact", "equivalent", "kg_broader"})
 Relation = Literal["exact", "equivalent", "kg_broader", "kg_narrower", "related", "ambiguous", "conflict",
@@ -92,6 +120,22 @@ class Resolution(_Frozen):
     reason: str = ""
 
 
+class CodeAssessment(_Frozen):
+    """One HDS-added SNOMED CT code of one fact, compared with the record's own codes."""
+
+    code: str
+    relation: str                          # see the module table
+    eligibility: Eligibility
+    evidence: tuple[str, ...] = ()
+    rule: str | None = None                # the HDS mapping rule, verbatim
+    stage1_ids: tuple[str, ...] = ()
+
+
+def _term(text: str | None) -> str:
+    """A name compared exactly: lower case, punctuation and the SNOMED CT semantic tag aside."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", re.sub(r"\s*\([a-z/ ]+\)\s*$", "", (text or "").lower())).split())
+
+
 class ClassifiedCondition(_Frozen):
     fact_id: str
     condition_class: ConditionClass
@@ -106,6 +150,7 @@ class Terminology:
         self.policy, self.kg, self.umls, self.h, self.cm = policy, kg, umls, hierarchy, concept_model
         self._modifications: dict[str, set[str]] | None = None   # base substance -> its modifications
         self._base: dict[str, tuple[str | None, str | None, str]] = {}
+        self._assessed: dict[tuple, tuple[CodeAssessment, ...]] = {}     # a fact's codings -> assessment of its HDS codes
         cc = policy.section("condition_classes")
         self._disease_roots = frozenset(cc["disease_tui_roots"])
         self._symptom, self._finding = frozenset(cc["symptom_tuis"]), frozenset(cc["finding_tuis"])
@@ -151,16 +196,69 @@ class Terminology:
         cuis = self.cuis(codes)
         return next(iter(cuis)) if len(cuis) == 1 else None
 
+    def assess_codes(self, f: Fact) -> tuple[CodeAssessment, ...]:
+        """Every SNOMED CT code HDS added to a Condition or Procedure, with its relation to the record's own codes."""
+        key = (f.fact_id, f.raw_codings, f.added)
+        if key not in self._assessed:
+            recorded = {c.code for c in f.raw_codings if c.system == SNOMED}
+            out = {}
+            for a in f.added:
+                if a.system == SNOMED and a.code not in out:
+                    relation, evidence = ("original", ()) if a.code in recorded else self._relate(f, a.code)
+                    out[a.code] = CodeAssessment(code=a.code, relation=relation, eligibility=ELIGIBILITY[relation],
+                                                 evidence=evidence, rule=a.rule, stage1_ids=a.stage1_ids)
+            self._assessed[key] = tuple(v for _, v in sorted(out.items()))
+        return self._assessed[key]
+
+    def _status_record(self, f: Fact) -> str | None:
+        """The record's history / status / external-cause code, if it has one (the classification's own chapters)."""
+        prefixes = self.policy.section("hds_mapping")["status_code_prefixes"]
+        return next((f"{sab} {code}" for sab, code in self.record_codes(f)
+                     if code[:1] in prefixes.get(sab, ())), None)
+
+    def _relate(self, f: Fact, code: str) -> tuple[str, tuple[str, ...]]:
+        h = self.h
+        if self.umls is None or h is None:
+            return "not_assessed", ()
+        if not h.is_active(code):
+            return "inactive", (f"{code} is not an active concept of the loaded SNOMED CT release",)
+        record = self.record_codes(f)
+        one = self.concept(record)
+        if one is not None and self.concept((("SNOMEDCT_US", code),)) == one:
+            return "equivalent", (f"umls_concept:{one}",)
+        tag = h.semantic_tag(code)
+        if (status := self._status_record(f)) and tag not in self.policy.section("hds_mapping")["status_tags"]:
+            return "status_mismatch", (f"record code {status} states a history or status; {code} is a {tag}",)
+        if self.kg is not None and f.kind == "condition":
+            res = self.resolve_condition(f, "disease")
+            if res.accepted and res.kg_id and res.relation in ("exact", "equivalent") and \
+                    res.kg_id in self.kg.nodes_by_xref("SNOMEDCT_US", code):
+                return "equivalent_by_xref", (f"{res.kg_id} ({res.relation} for the record) cross-references {code}",)
+        wording = {_term(c.display) for c in f.raw_codings if c.display} - {""}
+        if _term(h.fsn(code)) in wording:
+            return "equivalent_by_term", (f"the fully specified name of {code} is the record's wording",)
+        listed = sorted({s for c in self.cuis(record) for s in self.umls.snomed_codes(c) if h.is_active(s)})
+        if not listed:
+            return "unconfirmed", ("UMLS lists no SNOMED CT code for the record concept",)
+        if code in listed:
+            return "unconfirmed", (f"UMLS lists {code} for one of several concepts of the record codes",)
+        if any(code in h.ancestors(s) for s in listed):
+            return "broader", tuple(f"umls_snomed:{s}" for s in listed[:3])
+        if any(s in h.ancestors(code) for s in listed):
+            return "narrower", tuple(f"umls_snomed:{s}" for s in listed[:3])
+        return "conflicting", tuple(f"umls_snomed:{s}" for s in listed[:3])
+
     def snomed_codes(self, f: Fact) -> tuple[tuple[str, str], ...]:
-        """(SNOMED CT code, relation to the record): the raw SNOMED codes (``exact``) and HDS SNOMED codes that share
-        a UMLS concept with a record code (``equivalent``)."""
+        """(SNOMED CT code, relation to the record) that stand for the fact in reasoning: the record's own SNOMED CT
+        codes (``exact``) and the HDS codes verified equivalent to the record (``equivalent``)."""
         out = {(c.code, "exact") for c in f.raw_codings if c.system == SNOMED}
-        rec = self.concept(self.record_codes(f))
-        for a in f.added:
-            if (a.system == SNOMED and (a.code, "exact") not in out and rec is not None
-                    and self.concept((("SNOMEDCT_US", a.code),)) == rec):
-                out.add((a.code, "equivalent"))
+        own = {c for c, _ in out}
+        out |= {(a.code, "equivalent") for a in self.assess_codes(f) if a.eligibility == "reasoning" and a.code not in own}
         return tuple(sorted(out))
+
+    def broader_codes(self, f: Fact) -> tuple[str, ...]:
+        """HDS codes verified to be broader than the record's diagnosis: the diagnosis is a kind of them."""
+        return tuple(a.code for a in self.assess_codes(f) if a.eligibility == "broader_only")
 
     def classify(self, f: Fact) -> ClassifiedCondition:
         codes = self.record_codes(f)

@@ -1,4 +1,4 @@
-# Patient motif pipeline: implemented behaviour (2026-12-06, policy motif-policy-3, grouping `patient-disease-group-1`)
+# Patient motif pipeline: implemented behaviour (2026-12-07, policy motif-policy-4, grouping `patient-disease-group-1`)
 
 Research POC. Motifs are research candidates supported by external knowledge and terminology, not clinically validated
 findings. This document describes the code; `README.md` has the relation, enrichment and removal tables. Concept lifting,
@@ -28,14 +28,16 @@ aggregation, deletion and lattice enumeration of earlier versions were removed.
 
 ## Stages (`semgen.pipeline.run_construct`; the CLI and `POST /v1/construct` both call it)
 
-1. **Patient graph** (`fhir`): the raw bundle is the source of truth; the coded overlay adds HDS codings and derived
-   findings as a separate layer. Stays are top-level encounters; missing encounters stay missing.
+1. **Patient graph** (`coded_build`, `fhir`, `derived`): the HDS coded build is the only patient input, verified against
+   `SHA256SUMS.txt`. Original codings come from the `replaced-codings` extension (or the codings HDS did not add); HDS codings
+   and derived findings stay separate; every `derived/` statement is read and given a status with its supporting events.
 2. **Normative bucketing** (`bucketing` over the unchanged `refrange`): the laboratory's own range; a unitless value
    and a unitless range compare with the same empty unit; a fallback Mayo source only when configured and only through a
    reviewed test map (none exists for MIMIC). Statuses: `bucketed`, `ineligible_observation_type` (not a laboratory
    result and no own range), `reference_source_unavailable` (laboratory result, no own range, no fallback),
    `missing_laboratory_range` (the fallback could not supply one), `unsupported_measurement`.
-3. **Terminology** (`terminology`): HDS proposal first; if it is not accepted, independent resolution (one record
+3. **Terminology** (`terminology`): every HDS-added SNOMED CT code is related to the record's codes and given an eligibility
+   (README table); a broader KG node never merges different diagnoses. HDS proposal first; if it is not accepted, independent resolution (one record
    concept → exactly one disease-typed KG node with that concept). A cross-reference to a descendant of that node is a
    narrower association; to any other disease node, a contradiction. Only nodes of the same kind are compared. A
    salt / ester may use its SNOMED base substance unless the graph distinguishes forms of that base.

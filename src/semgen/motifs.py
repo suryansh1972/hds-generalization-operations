@@ -4,7 +4,7 @@
 
     import semgen
 
-    motifs = semgen.find_motifs(fhir_raw="raw/", fhir_coded="coded/", optimuskg="kg/3.2", umls_index="umls-index/",
+    motifs = semgen.find_motifs(fhir_coded="HDS_coded_fhir.zip", optimuskg="kg/3.2", umls_index="umls-index/",
                                 rf2="SnomedCT_...", patients=["MIMIC-00017"])        # or configure SEMGEN_* variables
     for motif in motifs.motifs("MIMIC-00017"):
         print(motif.disease_label, [d["label"] for d in motif.diseases], len(motif.members))
@@ -37,7 +37,7 @@ from semgen.pipeline import ConstructRun, ConstructSources, PatientRun, open_sou
 from semgen.retention import RetentionReview, load_reviews
 from semgen.settings import Settings
 
-RUN_SECTIONS = ("run_header", "patients", "candidates", "diagnoses", "motifs", "reduced_motifs", "relations", "mappings",
+RUN_SECTIONS = ("run_header", "patients", "candidates", "diagnoses", "derived_facts", "motifs", "reduced_motifs", "relations", "mappings",
                 "references", "report")
 
 
@@ -103,20 +103,20 @@ class MotifSet:
         return construct_header(self.run, patient_filter=self._filter, kg=self._kg, reviews_sha256=self._reviews_sha256)
 
 
-def find_motifs(*, fhir_raw: str | Path | None = None, fhir_coded: str | Path | None = None,
+def find_motifs(*, fhir_coded: str | Path | None = None,
                 optimuskg: str | Path | None = None, umls_index: str | Path | None = None,
                 rf2: str | Path | None = None, patients: Sequence[str] | None = None,
                 retention_reviews: Sequence[Mapping] | str | Path | None = None,
                 settings: Settings | None = None) -> MotifSet:
     """Run the six-stage pipeline and return the motifs.
 
-    ``fhir_raw`` is required (here or ``SEMGEN_FHIR_RAW_DIR``): a directory of ``<patient>.json.gz`` bundles. The other
+    ``fhir_coded`` is required (here or ``SEMGEN_FHIR_CODED_DIR``): the HDS coded build, a directory or ``.zip``. The other
     sources are optional; an unconfigured source makes its relations or enrichment *unavailable* and says so in the run
     (``MotifSet.run.sources``), never "no relation". ``patients`` selects patient ids (default: every bundle).
     ``retention_reviews`` is a list of review records or a path to their JSON file (see ``semgen.retention``)."""
     s = settings or Settings.from_env()
     sources = open_sources(
-        fhir_raw=fhir_raw or s.fhir_raw_dir, fhir_coded=fhir_coded or s.fhir_coded_dir,
+        fhir_coded=fhir_coded or s.fhir_coded_dir,
         optimuskg=optimuskg or s.optimuskg_dir, umls_index=umls_index or s.umls_index_dir, rf2=rf2 or s.rf2_dir,
         cache_dir=s.cache_dir, mayo_db=s.mayo_db, mayo_test_map=s.mayo_test_map)
     reviews: dict[tuple[str, str], RetentionReview] | None = None

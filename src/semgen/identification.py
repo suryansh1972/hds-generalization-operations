@@ -26,11 +26,20 @@ from dataclasses import dataclass
 from typing import Literal
 
 from semgen.bucketing import Bucket, bucket
+from semgen.derived import DerivedStatus, reconcile_findings, resolve
 from semgen.fhir import Fact, Record
 from semgen.grouping import Dependency, Plan, dependencies, motif_id_of, plan, unsupported_links
 from semgen.model import Subject, _Frozen
 from semgen.refrange import MayoSource
-from semgen.relations import Anchor, Attributes, Product, RelationRecord, Sources, relations_for
+from semgen.relations import (
+    Anchor,
+    Attributes,
+    Product,
+    RelationRecord,
+    Sources,
+    anchor_label,
+    relations_for,
+)
 from semgen.terminology import ClassifiedCondition, Resolution, Terminology
 
 PHENOTYPE_CONDITION_CLASSES = ("disease", "symptom", "finding")
@@ -77,6 +86,8 @@ class IdentificationResult:
     dependencies: tuple[Dependency, ...]        # every directed dependency among the recorded diseases
     recorded: dict[str, dict[str, tuple[str, ...]]]   # KG concepts recorded for the patient: kind -> id -> labels
     recorded_stays: dict[str, dict[str, tuple[str, ...]]]   # the same concepts -> the stays that record them
+    finding_checks: dict[str, str]                          # HDS finding fact id -> agreement with the normative bucket
+    derived: tuple[DerivedStatus, ...]                      # every derived statement with its status and support
     held_by: dict[str, dict[str, tuple[str, ...]]]          # the same concepts -> the motifs that hold them as members
     recorded_cuis: dict[str, tuple[str, ...]]               # UMLS concept of a recorded disease -> its labels
     recorded_cui_stays: dict[str, tuple[str, ...]]          # the same concepts -> the stays that record them
@@ -158,11 +169,13 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
             phen_res[f.fact_id] = terms.resolve_condition(f, "phenotype")
     findings: list[tuple[Fact, Resolution, str | None]] = []
     mappings: dict[tuple[str, str], Resolution] = {}
+    checks = reconcile_findings(record, buckets, src.concept_model, src.policy)
     for f in facts:
         if f.kind == "finding":
             res = terms.resolve_finding(f)
             b = buckets.get(f.source_ref)
-            findings.append((f, res, b.bucket if b else None))
+            # a finding whose direction contradicts the observation's own bucket supports nothing (kept, marked)
+            findings.append((f, res, b.bucket if b and checks[f.fact_id] != "conflicts_direction" else None))
             mappings.setdefault(("phenotype", res.code or f.fact_id), res)
     medications: list[tuple[Fact, tuple[Resolution, ...]]] = []
     ing_cuis: dict[str, frozenset[str]] = {}
@@ -194,17 +207,27 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
         products=products, ingredient_cuis=ing_cuis, procedures=dict(procedures),
         encounters=record.encounters)
 
+    diseases_ = [f for f in conditions if classes[f.fact_id].condition_class == "disease"]
+    concepts_of: dict[str, set[str]] = defaultdict(set)        # KG node -> the record concepts mapped to it
+    for f in diseases_:
+        r = disease_res[f.fact_id]
+        if r.accepted and r.kg_id:
+            concepts_of[r.kg_id].add(_record_key(terms, f))
     groups: dict[str, list[Fact]] = defaultdict(list)
     keys: dict[str, str] = {}
-    for f in conditions:
-        if classes[f.fact_id].condition_class != "disease":
-            continue
+    for f in diseases_:
         r = disease_res[f.fact_id]
-        keys[f.fact_id] = f"KG:{r.kg_id}" if r.accepted else _record_key(terms, f)
+        if not r.accepted:
+            keys[f.fact_id] = _record_key(terms, f)
+        elif r.relation == "kg_broader" and len(concepts_of[r.kg_id or ""]) > 1:
+            # a broader node never makes two different diagnoses one: each keeps its own identity under the node
+            keys[f.fact_id] = f"KG:{r.kg_id}|{_record_key(terms, f)}"
+        else:
+            keys[f.fact_id] = f"KG:{r.kg_id}"
         groups[keys[f.fact_id]].append(f)
     anchors = []
     for key, fs in sorted(groups.items()):
-        kg_id = key[3:] if key.startswith("KG:") else None
+        kg_id = key[3:].split("|", 1)[0] if key.startswith("KG:") else None
         maps = sorted({disease_res[f.fact_id].relation for f in fs}) if kg_id else ["record_code"]
         cuis = {cui for f in fs if (cui := terms.concept(terms.record_codes(f))) is not None}
         if kg_id and terms.kg is not None and {"exact", "equivalent"} & set(maps):
@@ -213,7 +236,8 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
         snomed = {c for f in fs for c, _ in terms.snomed_codes(f)}
         record_cuis = {cui for f in fs if (cui := terms.concept(terms.record_codes(f))) is not None}
         anchors.append(Anchor(record.patient_id, key, kg_id, "+".join(maps), sorted(fs, key=lambda f: f.fact_id),
-                              snomed, cuis, record_cuis))
+                              snomed, cuis, record_cuis,
+                              broader={c for f in fs for c in terms.broader_codes(f)} - snomed))
     relations = [r for a in anchors for r in relations_for(a, attrs, src)]
     qualifying = sorted({r.disease_key for r in relations if r.qualifies})
     supported = {r.disease_key for r in relations if r.qualifies and r.attribute_kind != "disease"}
@@ -239,7 +263,7 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
     for p in plans:
         for k in p.related:
             related_in[k].append(motif_id_of(record.patient_id, p.anchor))
-    label_of = {a.key: terms.name(a.kg_id) or min(terms.fact_label(f) for f in a.facts) for a in anchors}
+    label_of = {a.key: anchor_label(a, terms) for a in anchors}
     candidates = tuple(Candidate(patient_id=record.patient_id, disease_key=a.key, disease_kg_id=a.kg_id,
                                  disease_label=label_of[a.key],
                                  disease_mapping=a.mapping, diagnosis_fact_ids=tuple(f.fact_id for f in a.facts),
@@ -324,6 +348,7 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
         recorded={k: {i: tuple(sorted(v)) for i, v in d.items()} for k, d in recorded.items()},
         recorded_stays={k: {i: tuple(sorted(v)) for i, v in d.items()} for k, d in stays_of.items()},
         held_by={k: {i: tuple(sorted(v)) for i, v in d.items()} for k, d in held.items()},
+        finding_checks=checks, derived=resolve(record),
         recorded_cuis={c: tuple(sorted(v)) for c, v in cui_labels.items()},
         recorded_cui_stays={c: tuple(sorted(v)) for c, v in cui_stays.items()},
         exposures={k: tuple(sorted(v, key=lambda e: (e[0], e[1] or "", e[2] or ""))) for k, v in exposure_of.items()},

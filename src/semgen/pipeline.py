@@ -3,7 +3,7 @@
 
 Per patient, in this order (``STAGES``):
 
-1. ``fhir.load_record``             longitudinal patient graph: raw bundle (source of truth) + coded overlay
+1. ``fhir.load_record``             longitudinal patient graph from the HDS coded build (bundles and derived facts)
 2. ``bucketing.bucket``             normative bucketing of every numeric Observation (inside ``identify``)
 3. ``terminology``                  condition classes, disease / phenotype / ingredient reconciliation
 4. ``identification.identify``      typed relations per recorded disease; candidate status
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from semgen.concept_model import ConceptModel, load_concept_model
 from semgen.construction import ConstructionError, PatientMotif, construct
-from semgen.fhir import Fact, FhirError, load_record, patient_ids, verify_coded_build
+from semgen.fhir import CodedBuild, Fact, FhirError, load_record
 from semgen.identification import Candidate, IdentificationResult, identify
 from semgen.knowledge import OptimusKG
 from semgen.model import Subject
@@ -48,8 +48,7 @@ class ConstructRunError(Exception):
 
 @dataclass(frozen=True)
 class ConstructSources:
-    fhir_raw: Path
-    fhir_coded: Path | None = None
+    fhir_coded: Path                       # the HDS coded build (directory or .zip): the only patient data input
     kg: OptimusKG | None = None
     umls: UmlsIndex | None = None
     hierarchy: Hierarchy | None = None
@@ -59,7 +58,7 @@ class ConstructSources:
 
     def describe(self) -> dict:
         return {
-            "fhir_coded": "configured" if self.fhir_coded else "not_configured",
+            "fhir_coded": "configured",
             "optimuskg": self.kg.digest if self.kg else "not_configured",
             "umls_index": self.umls.digest if self.umls else "not_configured",
             "snomed": f"{self.hierarchy.edition}/{self.hierarchy.release}" if self.hierarchy else "not_configured",
@@ -92,6 +91,8 @@ class PatientRun:
     unresolved: tuple[tuple[str, str, str], ...]
     bucket_status: dict
     bucket_counts: dict
+    derived: tuple = ()                  # every derived statement of the patient with its status and support
+    finding_checks: dict = field(default_factory=dict)   # HDS finding agreement with the normative bucket -> count
 
 
 @dataclass(frozen=True)
@@ -191,19 +192,20 @@ def _graph_summary(record) -> dict:
 def run_construct(sources: ConstructSources, patients: Sequence[str] | None = None,
                   reviews: dict[tuple[str, str], RetentionReview] | None = None) -> ConstructRun:
     """Every selected patient (default: every raw bundle) through every stage. Unknown ids raise ``FhirError``."""
-    available = patient_ids(sources.fhir_raw)
+    build = CodedBuild(sources.fhir_coded)
+    available = build.patient_ids()
     selected = list(patients) if patients is not None else available
     if missing := sorted(set(selected) - set(available)):
-        raise FhirError(f"patient(s) without a raw bundle: {missing}")
+        raise FhirError(f"patient(s) without a bundle in the coded build: {missing}")
     if len(set(selected)) != len(selected):
         raise FhirError("duplicate patient ids in the selection")
-    coded = verify_coded_build(sources.fhir_coded) if sources.fhir_coded is not None else None
+    coded = build.verify()
     terms = Terminology(sources.policy, sources.kg, sources.umls, sources.hierarchy, sources.concept_model)
     src = Sources(sources.policy, sources.kg, sources.umls, sources.hierarchy, sources.concept_model)
     kg_version = sources.kg.digest if sources.kg else None
     runs = []
     for pid in selected:
-        record = load_record(sources.fhir_raw, pid, sources.fhir_coded)                       # stage 1
+        record = load_record(build, pid)                                                      # stage 1
         _prepare_umls(terms, record.facts)
         ident = identify(record, terms, src, mayo=sources.mayo, subject=Subject(sex=record.gender))   # stages 2-4
         try:
@@ -218,35 +220,35 @@ def run_construct(sources: ConstructSources, patients: Sequence[str] | None = No
             status[b.status] = status.get(b.status, 0) + 1
             k = b.bucket or f"{b.status}:{b.blocked_reason}"
             counts[k] = counts.get(k, 0) + 1
+        checks: dict[str, int] = {}
+        for v in ident.finding_checks.values():
+            checks[v] = checks.get(v, 0) + 1
         runs.append(PatientRun(pid, dict(record.source_sha256), _graph_summary(record), ident.candidates,
                                ident.diagnoses, ident.relations, ident.mappings, motifs, record.unresolved,
-                               dict(sorted(status.items())), dict(sorted(counts.items()))))
+                               dict(sorted(status.items())), dict(sorted(counts.items())), ident.derived,
+                               dict(sorted(checks.items()))))
     return ConstructRun(patients=tuple(runs), sources=sources.describe(), coded_build=coded,
                         policy_version=sources.policy.version, policy_sha256=sources.policy.sha256,
                         report=summary(runs))
 
 
-def open_sources(*, fhir_raw: str | Path | None, fhir_coded: str | Path | None = None,
-                 optimuskg: str | Path | None = None, umls_index: str | Path | None = None,
-                 rf2: str | Path | None = None, cache_dir: str | Path | None = None,
-                 mayo_db: str | Path | None = None, mayo_test_map: str | Path | None = None,
-                 hierarchy: Hierarchy | None = None, concept_model: ConceptModel | None = None,
-                 policy: MotifPolicy | None = None) -> ConstructSources:
-    """The sources of a run from explicit locations (the CLI and the API resolve them from flags / settings). A
-    SNOMED CT release ``rf2`` loads the hierarchy and concept model unless they are given already loaded."""
-    if fhir_raw is None:
-        raise FhirError("no raw FHIR directory configured (--fhir-raw or SEMGEN_FHIR_RAW_DIR)")
-    raw = Path(fhir_raw)
-    if not raw.is_dir():
-        raise FhirError(f"raw FHIR directory not found: {raw.name}")
-    coded = Path(fhir_coded) if fhir_coded is not None else None
-    if coded is not None and not (coded / "bundles").is_dir():
-        raise FhirError(f"coded FHIR build has no bundles/ directory: {coded.name}")
+def open_sources(*, fhir_coded: str | Path | None, optimuskg: str | Path | None = None,
+                 umls_index: str | Path | None = None, rf2: str | Path | None = None,
+                 cache_dir: str | Path | None = None, mayo_db: str | Path | None = None,
+                 mayo_test_map: str | Path | None = None, hierarchy: Hierarchy | None = None,
+                 concept_model: ConceptModel | None = None, policy: MotifPolicy | None = None) -> ConstructSources:
+    """The sources of a run from explicit locations (the CLI and the API resolve them from flags / settings).
+    ``fhir_coded`` (the HDS coded build, directory or .zip) is required. A SNOMED CT release ``rf2`` loads the hierarchy
+    and concept model unless they are given already loaded."""
+    if fhir_coded is None:
+        raise FhirError("no coded FHIR build configured (--fhir-coded or SEMGEN_FHIR_CODED_DIR)")
+    coded = Path(fhir_coded)
+    CodedBuild(coded)                                   # fails now, not after the knowledge sources are loaded
     if rf2 is not None:
         hierarchy = hierarchy or load_rf2(rf2, cache_dir)
         concept_model = concept_model or load_concept_model(rf2, cache_dir)
     return ConstructSources(
-        fhir_raw=raw, fhir_coded=coded,
+        fhir_coded=coded,
         kg=OptimusKG.open(Path(optimuskg).resolve()) if optimuskg is not None else None,
         umls=UmlsIndex(umls_index) if umls_index is not None else None,
         hierarchy=hierarchy, concept_model=concept_model,

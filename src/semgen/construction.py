@@ -30,7 +30,8 @@ from semgen.fhir import Fact
 from semgen.grouping import DIRECTED, MOTIF_DEFINITION_VERSION, Plan, _h, motif_id_of
 from semgen.identification import IdentificationResult
 from semgen.model import _Frozen
-from semgen.relations import Anchor, RelationRecord
+from semgen.provenance import annotate
+from semgen.relations import Anchor, RelationRecord, anchor_label
 from semgen.terminology import Terminology
 
 __all__ = ["MOTIF_DEFINITION_VERSION", "motif_id_of"]
@@ -51,6 +52,8 @@ class MotifMember(_Frozen):
     label: str | None = None                  # readable clinical label
     concept_label: str | None = None          # readable name of ``concept`` when it differs from ``label``
     codes: tuple[str, ...] = ()               # the record's own codings, "system|code"
+    codings: tuple[dict, ...] = ()            # every coding (record and HDS) with relation, eligibility, provenance
+    longitudinal: tuple[dict, ...] = ()       # derived statements about this attribute, with status and support
     components: tuple[dict, ...] = ()         # medication ingredient set: its ingredients (code, label, KG drug, mapping)
     products: tuple[dict, ...] = ()           # medication: every recorded product representation of the set
     attribute_id: str | None = None
@@ -116,6 +119,12 @@ def _stays(fs: list[Fact]) -> tuple[tuple[str | None, ...], tuple[str | None, ..
 
 
 def _obs_values(fs: list[Fact], ident: IdentificationResult) -> tuple[dict, ...]:
+    hds: dict[str, list[dict]] = defaultdict(list)      # the HDS reading of the same measurement, with its agreement
+    wanted = {f.fact_id for f in fs}
+    for g in ident.record.facts:
+        if g.kind == "finding" and g.source_ref in wanted:
+            hds[g.source_ref] += [{"system": a.system, "code": a.code, "rule": a.rule,
+                                   "check": ident.finding_checks.get(g.fact_id)} for a in g.added]
     out = []
     for f in sorted(fs, key=lambda f: (f.time or "", f.fact_id)):
         b = ident.buckets.get(f.fact_id)
@@ -123,7 +132,8 @@ def _obs_values(fs: list[Fact], ident: IdentificationResult) -> tuple[dict, ...]
         out.append({"fact_id": f.fact_id, "value": f.value.value if f.value else None,
                     "unit": f.value.unit if f.value else None, "range_low": rr.low if rr else None,
                     "range_high": rr.high if rr else None, "bucket": b.bucket if b else None,
-                    "bucket_blocked": b.blocked_reason if b else None, "stay_id": f.stay_id, "time": f.time})
+                    "bucket_blocked": b.blocked_reason if b else None, "stay_id": f.stay_id, "time": f.time,
+                    "hds_findings": hds.get(f.fact_id, [])})
     return tuple(out)
 
 
@@ -157,7 +167,7 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
     info: list[dict] = []
     for key in plan.diseases:
         da = anchors[key]
-        label = terms.name(da.kg_id) or sorted({terms.fact_label(f) for f in da.facts})[0]
+        label = anchor_label(da, terms)
         codes = tuple(sorted({c for f in da.facts for c in _codes(f)}))
         role = "anchor" if key == plan.anchor else "related"
         dm[key] = member(f"disease|{key}", role="disease_concept", kind="disease", prov="context",
@@ -285,6 +295,9 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
             edge(p, cm, "has_observation", "asserted")
             edge(cm, a, "same_test_as_supporting_observation", "derived")
     enrichment, reference = enrich(members, member, edge, edges, dm, anchors, ident, terms, kg_version)
+    annotate(members.values(), {k: anchors[k].facts for k in plan.diseases}, ident, terms)
+    if exploratory := _exploratory(plan, anchors, terms):
+        reference = {**reference, "exploratory_mappings": exploratory}
     built = [MotifMember.model_validate({k: (tuple(v) if isinstance(v, set) else v) for k, v in m.items()})
              for m in members.values()]
     built.sort(key=lambda m: (m.role, m.member_id))
@@ -307,6 +320,26 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
         identification_policy_version=policy_version, knowledge_graph_version=kg_version,
         relation_types=tuple(sorted(qualifying)), members=tuple(built), edges=tuple(out_edges),
         enrichment=enrichment, reference_context=reference)
+
+
+def _exploratory(plan: Plan, anchors: dict[str, Anchor], terms: Terminology) -> list[dict]:
+    """For a disease of the motif without a knowledge-graph node: the disease nodes an unconfirmed HDS code would
+    reach. Reference knowledge only (never a mapping, never an edge, never a qualification)."""
+    kg = terms.kg
+    out: dict[tuple[str, str], dict] = {}
+    for key in plan.diseases:
+        da = anchors[key]
+        if da.kg_id is not None or kg is None:
+            continue
+        for f in da.facts:
+            for a in terms.assess_codes(f):
+                if a.eligibility != "exploratory":
+                    continue
+                for n in sorted(kg.nodes_by_xref("SNOMEDCT_US", a.code)):
+                    if terms.disease_type(n)[0] == "disease":
+                        out[(n, a.code)] = {"kg_id": n, "label": terms.name(n) or n, "disease_key": key, "code": a.code,
+                                            "relation": a.relation, "reason": "unconfirmed_hds_mapping_exploratory_only"}
+    return [v for _, v in sorted(out.items())]
 
 
 def _link_temporal(a: Anchor, b: Anchor) -> dict:
@@ -334,8 +367,7 @@ def _possible_links(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list
             da = anchors[other]
             k = (key, other, r.relation_type, r.direction)
             entry = out.setdefault(k, {
-                "disease": key, "other": other, "other_label": terms.name(da.kg_id) or sorted(
-                    {terms.fact_label(f) for f in da.facts})[0], "relation_type": r.relation_type,
+                "disease": key, "other": other, "other_label": anchor_label(da, terms), "relation_type": r.relation_type,
                 "direction": r.direction, "reason": r.reason, "relation_ids": [],
                 "other_motif_ids": [motif_id_of(anchor_of(plan, anchors).patient_id, p.anchor)
                                     for p in ident.plans if other in p.diseases]})

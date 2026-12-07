@@ -2,6 +2,34 @@
 
 export type Prov = "asserted" | "derived" | "context";
 
+export interface Coding {
+  system: string;
+  code: string;
+  source: "record" | "hds_added" | "hds_derived_finding";
+  relation: string;
+  eligibility: string;
+  events: number;
+  display?: string;
+  rule?: string;
+  stage1_ids?: string[];
+  verification?: string[];
+}
+
+export interface Derived {
+  derived_id: string;
+  patient_id?: string;
+  kind: string;
+  concept: string;
+  status: "verified" | "summary_unverified" | "conflicting" | "source_unavailable";
+  reason: string;
+  words_only: boolean;
+  days: number;
+  first_time: string | null;
+  last_time: string | null;
+  dose_changes: { unit: string; from: number; to: number; from_time: string; to_time: string }[];
+  supporting_fact_ids: string[];
+}
+
 export interface Member {
   member_id: string;
   role: string;
@@ -10,6 +38,8 @@ export interface Member {
   label: string | null;
   concept: string | null;
   codes?: string[];
+  codings?: Coding[];                 // record and HDS codings, each with its relation to the record and eligibility
+  longitudinal?: Derived[];           // derived statements about this attribute, with status and support
   components?: any[];
   products?: any[];
   values?: any[];
@@ -145,4 +175,5 @@ export interface Run {
   relations: Map<string, Relation>;      // relation id -> record
   candidates: Map<string, Candidate[]>;  // patient -> candidates
   byDisease: Map<string, Relation[]>;    // patient + disease key -> relation records
+  derived: Map<string, Derived[]>;       // patient -> every derived statement of the coded build
 }
