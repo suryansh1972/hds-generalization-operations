@@ -194,3 +194,23 @@ def test_index_build_joins_split_parts(tmp_path):
     assert u.medrt("C5", "C6") == {"may_treat"} and u.tui_ancestors_or_self("T047") == {"T047", "T046"}
     with pytest.raises(UmlsUnavailable):
         build_index(d, set(), "x", tmp_path / "idx")            # not empty: refused
+
+
+# --- A2: the record's own SNOMED CT code resolves a disease whose record codes name several concepts ---------------
+def test_record_snomed_code_resolves_when_the_record_codes_name_several_concepts(terms):
+    r = terms.resolve_condition(cond([(D.ICD10, "G43.909"), (D.SCT, D.MIGRAINE)]), "disease")
+    assert (r.kg_id, r.relation, r.accepted) == ("MONDO_MIGRAINE", "equivalent", True)
+    assert {"independent_of_hds", f"umls_same_cui:{D.C_MIGRAINE}", f"record_snomed:{D.MIGRAINE}"} <= set(r.evidence)
+
+
+def test_record_snomed_resolution_keeps_the_more_specific_diagnosis_apart(terms):
+    # UMLS states the SNOMED CT concept broader than the ICD code's: the node is broader, never the same disease
+    r = terms.resolve_condition(cond([(D.ICD10, "J45.909"), (D.SCT, D.ASTHMA)]), "disease")
+    assert (r.kg_id, r.relation, r.accepted) == ("MONDO_ASTHMA", "kg_broader", True)
+    assert f"umls_rel:PAR/RB:{D.C_ASTHMA_ICD}->{D.C_ASTHMA}" in r.evidence
+
+
+def test_an_hds_added_snomed_code_never_resolves_alone(terms):
+    # the same SNOMED CT code added by HDS (not stated by the record) is not read by this route
+    r = terms.resolve_condition(cond([(D.ICD10, "Z99.9")], (D.SCT, D.MIGRAINE)), "disease")
+    assert not r.accepted and r.kg_id is None

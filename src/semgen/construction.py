@@ -108,6 +108,7 @@ class PatientMotif(_Frozen):
     edges: tuple[MotifEdge, ...]
     enrichment: dict = {}                     # context by category, rows used / not used, availability
     reference_context: dict = {}              # external rows not put in the graph, by category, with reason
+    recorded_context: dict = {}               # the diagnoses' encounters: references and counts (encounter_context)
     reduced_member_ids: tuple[str, ...] = ()
     reduced_qualifies: bool | None = None
     claim: Literal["research_candidate"] = "research_candidate"

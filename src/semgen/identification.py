@@ -30,7 +30,7 @@ from semgen.derived import DerivedStatus, reconcile_findings, resolve
 from semgen.fhir import Fact, Record
 from semgen.grouping import Dependency, Plan, dependencies, motif_id_of, plan, unsupported_links
 from semgen.model import Subject, _Frozen
-from semgen.refrange import MayoSource
+from semgen.refrange import OUT_OF_RANGE, MayoSource
 from semgen.relations import (
     Anchor,
     Attributes,
@@ -241,7 +241,9 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
     relations = [r for a in anchors for r in relations_for(a, attrs, src)]
     qualifying = sorted({r.disease_key for r in relations if r.qualifies})
     supported = {r.disease_key for r in relations if r.qualifies and r.attribute_kind != "disease"}
-    for _ in range(3):             # a subtype / equivalence link alone, with nothing recorded behind it, is no pattern
+    # A subtype / equivalence link alone, with nothing recorded behind it, is no pattern. Demoting one link can leave
+    # another bare, so repeat to a fixpoint: every pass that continues demotes at least one relation, hence the bound.
+    for _ in range(len(relations) + 1):
         deps = dependencies(anchors, relations)
         plans = plan(anchors, deps, supported)
         bare = unsupported_links(plans, supported)
@@ -285,7 +287,7 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
             if i.accepted and i.kg_id:
                 note("drug", i.kg_id, product.label, occ)
     for ff, res, bkt in findings:
-        if res.accepted and res.kg_id and bkt in ("below_reference_interval", "above_reference_interval"):
+        if res.accepted and res.kg_id and bkt in OUT_OF_RANGE:
             note("phenotype", res.kg_id, terms.name(res.kg_id) or res.kg_id, [ff])
     for cf, _cls, res in attrs.conditions:
         if res.accepted and res.kg_id:

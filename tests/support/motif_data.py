@@ -51,18 +51,20 @@ ROOT, FIND, DISEASE, DM, T2DM, T1DM, KIDNEY, CKD, ANEMIA, ANEMIA_CKD = (
 PROC, PROC_T2DM, PROC_DM, SUBST, MET, DRUG_A, DRUG_B = "1100", "1101", "1102", "1200", "1201", "1202", "1203"
 PROC_ANEMIA = "1103"
 ASSOC_A, AFTER_A = "1010", "1011"
+ASTHMA, MIGRAINE = "1012", "1013"     # A2: the record's ICD and SNOMED CT codes are filed under different concepts
 DUE_TO, HAS_FOCUS = "42752001", "363702006"
 ASSOC_WITH, AFTER = "47429007", "255234002"
 
 
 def hierarchy() -> Hierarchy:
     isa = {FIND: {ROOT}, DISEASE: {FIND}, DM: {DISEASE}, T2DM: {DM}, T1DM: {DM}, KIDNEY: {DISEASE}, CKD: {KIDNEY},
-           ANEMIA: {DISEASE}, ANEMIA_CKD: {ANEMIA}, ASSOC_A: {DISEASE}, AFTER_A: {DISEASE}, PROC: {ROOT}, PROC_T2DM: {PROC}, PROC_DM: {PROC}, PROC_ANEMIA: {PROC}, SUBST: {ROOT},
+           ANEMIA: {DISEASE}, ANEMIA_CKD: {ANEMIA}, ASTHMA: {DISEASE}, MIGRAINE: {DISEASE}, ASSOC_A: {DISEASE}, AFTER_A: {DISEASE}, PROC: {ROOT}, PROC_T2DM: {PROC}, PROC_DM: {PROC}, PROC_ANEMIA: {PROC}, SUBST: {ROOT},
            MET: {SUBST}, DRUG_A: {SUBST}, DRUG_B: {SUBST}, ROOT: set()}
     fsn = {ROOT: "Root (root)", FIND: "Finding (finding)", DISEASE: "Disease (disorder)", DM: "Diabetes (disorder)",
            T2DM: "Type 2 diabetes (disorder)", T1DM: "Type 1 diabetes (disorder)", KIDNEY: "Kidney disease (disorder)",
            CKD: "Chronic kidney disease (disorder)", ANEMIA: "Anaemia (disorder)",
-           ANEMIA_CKD: "Anaemia due to chronic kidney disease (disorder)",
+           ANEMIA_CKD: "Anaemia due to chronic kidney disease (disorder)", ASTHMA: "Asthma (disorder)",
+           MIGRAINE: "Migraine (disorder)",
            ASSOC_A: "Condition associated with CKD (disorder)", AFTER_A: "Condition after CKD (disorder)", PROC: "Procedure (procedure)",
            PROC_T2DM: "T2DM education (procedure)", PROC_DM: "Diabetes review (procedure)", PROC_ANEMIA: "Anaemia work-up (procedure)",
            SUBST: "Substance (substance)", MET: "Metformin (substance)", DRUG_A: "Drug A (substance)",
@@ -83,6 +85,7 @@ C_T2DM, C_T1DM_NOC, C_T1DM, C_FEVER, C_CKD, C_ANEMIA_CKD, C_MET, C_R99, C_ABN = 
 # independent resolution: I10 -> one concept -> exactly one KG disease node (no HDS proposal needed); E78.5 -> one
 # concept whose KG node is contradicted by another node's ICD cross-reference (the unspecified -> familial trap)
 C_HTN, C_HLD = "C0000080", "C0000090"
+C_ASTHMA_ICD, C_ASTHMA, C_MIGRAINE_ICD, C_MIGRAINE = "C0000410", "C0000411", "C0000412", "C0000413"
 
 
 def write_umls(root: Path) -> Path:
@@ -95,7 +98,9 @@ def write_umls(root: Path) -> Path:
              ("C0000200", "DRUGBANK", "DB00001"), ("C0000200", "SNOMEDCT_US", DRUG_A),
              ("C0000201", "DRUGBANK", "DB00002"), ("C0000201", "SNOMEDCT_US", DRUG_B),
              ("C0000300", "ICD10CM", "Z99.9"), ("C0000301", "ICD10CM", "Z99.9"),   # one code, two preferred concepts
-             (C_HTN, "ICD10CM", "I10"), (C_HLD, "ICD10CM", "E78.5"), ("C0000095", "ICD10CM", "Q99.9")]
+             (C_HTN, "ICD10CM", "I10"), (C_HLD, "ICD10CM", "E78.5"), ("C0000095", "ICD10CM", "Q99.9"),
+             (C_ASTHMA_ICD, "ICD10CM", "J45.909"), (C_ASTHMA, "SNOMEDCT_US", ASTHMA),
+             (C_MIGRAINE_ICD, "ICD10CM", "G43.909"), (C_MIGRAINE, "SNOMEDCT_US", MIGRAINE)]
     tty = {"DRUGBANK": "IN", "SNOMEDCT_US": "FN"}
     rows = [(c, s, k, tty.get(s, "PT"), "N") for c, s, k in conso]
     rows += [("C0000999", "ICD10CM", "E11.9", "ET", "N"),    # an entry term in another concept: never the code's meaning
@@ -104,12 +109,14 @@ def write_umls(root: Path) -> Path:
         root / "conso.parquet")
     sty = [(C_T2DM, "T047"), (C_T1DM_NOC, "T047"), (C_T1DM, "T047"), (C_FEVER, "T184"), (C_CKD, "T047"),
            (C_ANEMIA_CKD, "T047"), (C_MET, "T121"), (C_R99, "T047"), (C_ABN, "T033"), ("C0000070", "T047"),
-           (C_HTN, "T047"), (C_HLD, "T047")]
+           (C_HTN, "T047"), (C_HLD, "T047"), (C_ASTHMA_ICD, "T047"), (C_ASTHMA, "T047"), (C_MIGRAINE_ICD, "T047"),
+           (C_MIGRAINE, "T047")]
     pl.DataFrame(sty, schema=["cui", "tui"], orient="row").write_parquet(root / "sty.parquet")
     rel = [(C_T1DM_NOC, C_T1DM, "PAR", "", "SNOMEDCT_US"),          # the KG node's concept is broader than E10.9
            (C_T2DM, C_MET, "RO", "may_treat", "MED-RT"),              # disease CUI1, drug CUI2 (the real orientation)
            (C_MET, C_CKD, "RO", "may_treat", "MED-RT"),               # wrong orientation: never read
-           (C_T2DM, "C0000200", "RO", "may_prevent", "MED-RT")]       # may_prevent stays distinct
+           (C_T2DM, "C0000200", "RO", "may_prevent", "MED-RT"),       # may_prevent stays distinct
+           (C_ASTHMA_ICD, C_ASTHMA, "PAR", "", "ICD10CM")]            # the SNOMED CT concept is broader than J45.909
     pl.DataFrame(rel, schema=["cui1", "cui2", "rel", "rela", "sab"], orient="row").write_parquet(root / "rel.parquet")
     pl.DataFrame([("T047", "T046"), ("T191", "T046")], schema=["tui", "parent"], orient="row").write_parquet(
         root / "srstre1.parquet")
@@ -154,6 +161,8 @@ def write_kg(root: Path) -> Path:
                   {"id": "MONDO_FAMHLD", "xrefs": ["ICD10CM:E78.5", "OMIM:5"]},
                   {"id": "MONDO_GEN", "xrefs": ["UMLS:C0000095"]},
                   {"id": "MONDO_OTHER", "xrefs": ["ICD10CM:Q99.9"]},
+                  {"id": "MONDO_ASTHMA", "xrefs": [f"UMLS:{C_ASTHMA}"]},
+                  {"id": "MONDO_MIGRAINE", "xrefs": [f"UMLS:{C_MIGRAINE}"]},
                   # two nodes state the recorded anaemia-in-CKD concept: no single node can be accepted for the record
                   # (ambiguous), yet each is verifiably the same concept
                   {"id": "MONDO_ANAEMIA_A", "xrefs": [f"UMLS:{C_ANEMIA_CKD}"]},

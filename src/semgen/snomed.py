@@ -11,7 +11,7 @@ from pathlib import Path
 
 import polars as pl
 
-from semgen.settings import default_cache_dir, env_path
+from semgen.settings import ENV, default_cache_dir, env_path
 
 ROOT_ID = "138875005"
 IS_A = "116680003"
@@ -215,8 +215,9 @@ class Hierarchy:
 
 
 def default_rf2_dir() -> Path | None:
-    """The release named by ``SEMGEN_RF2_DIR`` (resolved by ``terminology_dir``), or None when unset."""
-    env = env_path("SEMGEN_RF2_DIR")
+    """The release named by ``SEMGEN_RF2_DIR`` (environment or ``.env``; resolved by ``terminology_dir``), or None
+    when unset."""
+    env = env_path(ENV["rf2_dir"])
     return terminology_dir(env) if env is not None else None
 
 

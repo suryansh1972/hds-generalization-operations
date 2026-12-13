@@ -9,7 +9,9 @@ Per patient, in this order (``STAGES``):
 4. ``identification.identify``      typed relations per recorded disease; candidate status
                                     (qualified / contextual_only / isolated)
 5. ``construction.construct``       one patient-grounded core per qualified candidate, enriched with one hop of typed
-                                    OptimusKG context
+                                    OptimusKG context; then ``encounter_context.attach``: the recorded context of the
+                                    diagnoses' encounters (references, never members), the context-only disease
+                                    patterns and the unresolved clinical records
 6. ``retention.assess``             attribute removal: retention decision per attribute and the reduced projection
 
 Then ``report.summary`` over all patients. Patients are processed one at a time; nothing is ranked or filtered. An
@@ -25,10 +27,12 @@ from pathlib import Path
 
 from semgen.concept_model import ConceptModel, load_concept_model
 from semgen.construction import ConstructionError, PatientMotif, construct
+from semgen.encounter_context import attach
 from semgen.fhir import CodedBuild, Fact, FhirError, load_record
 from semgen.identification import Candidate, IdentificationResult, identify
 from semgen.knowledge import OptimusKG
 from semgen.model import Subject
+from semgen.record_view import record_summary
 from semgen.refrange import MayoSource, open_mayo
 from semgen.relations import Anchor, Sources
 from semgen.report import summary
@@ -93,6 +97,9 @@ class PatientRun:
     bucket_counts: dict
     derived: tuple = ()                  # every derived statement of the patient with its status and support
     finding_checks: dict = field(default_factory=dict)   # HDS finding agreement with the normative bucket -> count
+    record: dict = field(default_factory=dict)           # the original record as stated (``semgen.record_view``)
+    context: dict = field(default_factory=dict)          # the recorded events by stay and encounter, once each
+    patterns: tuple = ()                                 # context-only disease patterns and unresolved records
 
 
 @dataclass(frozen=True)
@@ -212,6 +219,7 @@ def run_construct(sources: ConstructSources, patients: Sequence[str] | None = No
             motifs = construct(ident, terms, policy_version=sources.policy.version, kg_version=kg_version)  # 5
         except ConstructionError as e:
             raise ConstructRunError(str(e)) from e
+        motifs, context, patterns = attach(motifs, ident, terms)                                     # 5 (context)
         facts_by_key = _retention_facts(motifs, ident, terms)
         motifs = tuple(assess(m, facts_by_key[m.motif_id], sources.policy, reviews) for m in motifs)   # stage 6
         status: dict[str, int] = {}
@@ -226,7 +234,7 @@ def run_construct(sources: ConstructSources, patients: Sequence[str] | None = No
         runs.append(PatientRun(pid, dict(record.source_sha256), _graph_summary(record), ident.candidates,
                                ident.diagnoses, ident.relations, ident.mappings, motifs, record.unresolved,
                                dict(sorted(status.items())), dict(sorted(counts.items())), ident.derived,
-                               dict(sorted(checks.items()))))
+                               dict(sorted(checks.items())), record_summary(record), context, tuple(patterns)))
     return ConstructRun(patients=tuple(runs), sources=sources.describe(), coded_build=coded,
                         policy_version=sources.policy.version, policy_sha256=sources.policy.sha256,
                         report=summary(runs))

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- New run file `patient_records.jsonl` (`semgen.record_view`): each patient's original record as stated, before any motif
+  (stays, diagnoses, procedures, grouped medications and measurements). The explorer opens a patient on it.
+- **Recorded encounter context** (stage 5, `semgen.encounter_context`): every motif names the encounters of its
+  diagnoses (each diagnosis encounter and the encounters below it, `Encounter.partOf`) and counts what they hold by kind
+  and attribution class (`motif_diagnosis`, `supported`, `compatible`, `unresolved`, `encounter_membership`). It is
+  membership, not a clinical relationship: no context event becomes a member, an edge or an enrichment seed, and
+  qualification, grouping, enrichment and attribute removal are unchanged. New run files `encounter_context.jsonl` (each
+  patient's events by stay and encounter, once each) and `context_patterns.jsonl` (context-only disease patterns for
+  recorded diseases no supported motif holds, with why qualification was unavailable, and unresolved clinical records).
+  `reduced_motifs.jsonl` keeps each motif's context references.
+- Disease resolution (A2): when a diagnosis's record codes name several UMLS concepts, the record's own SNOMED CT codes
+  are read alone (one concept, one disease node, same contradiction check; `kg_broader` when UMLS states the node broader).
+- MED-RT (C2): read with the concepts of the disease's reasoning SNOMED CT codes and, for an accepted ingredient, of its
+  KG drug node's DrugBank cross-references; direction unchanged. The contraindication check reads the same concepts.
+
 ## 0.3.0
 
 **Breaking:** the HDS coded FHIR build (`--fhir-coded`, directory or `.zip`) is the only patient input; `--fhir-raw`,

@@ -5,6 +5,8 @@ from pathlib import Path
 # Parsed-release caches go to a throwaway directory unless the developer points SEMGEN_CACHE_DIR somewhere (e.g. to
 # reuse a cache of the full release); tests never write into the user's cache.
 os.environ.setdefault("SEMGEN_CACHE_DIR", tempfile.mkdtemp(prefix="semgen-test-cache-"))
+# A developer's ./.env (real data locations) is read by default, so the real-data tests find their inputs there;
+# set SEMGEN_ENV_FILE= (empty) to run the suite without it.
 
 import pytest
 

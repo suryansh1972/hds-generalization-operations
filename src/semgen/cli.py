@@ -2,12 +2,13 @@
 
     semgen construct --out DIR [--fhir-coded DIR|ZIP] [--optimuskg DIR] [--umls-index DIR] [--rf2 DIR]
                      [--patient ID]... [--retention-reviews FILE]
-    semgen umls-index --umls-dir DIR --out DIR [--optimuskg DIR]
+    semgen umls-index [--umls-dir DIR] [--out DIR] [--optimuskg DIR]
     semgen serve [--host H] [--port P]            (needs the ``api`` extra)
 
 ``construct`` runs the one production pipeline (``semgen.pipeline.run_construct``), the same one ``POST
-/v1/construct`` runs. Every location option falls back to its ``SEMGEN_*`` environment variable (``semgen.settings``);
-the optional Mayo source comes from ``SEMGEN_MAYO_DB`` / ``SEMGEN_MAYO_TEST_MAP`` only.
+/v1/construct`` runs. Every location option falls back to its ``SEMGEN_*`` variable, from the process environment or the
+``.env`` file (``semgen.settings``; ``--env-file`` names another file); the optional Mayo source comes from
+``SEMGEN_MAYO_DB`` / ``SEMGEN_MAYO_TEST_MAP`` only.
 Exit codes: 0 ok, 1 input/config error, 2 usage error, 3 internal invariant violated.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -26,7 +28,7 @@ from semgen.fhir import FhirError
 from semgen.knowledge import KnowledgeUnavailable, OptimusKG
 from semgen.pipeline import ConstructRunError, open_sources, run_construct
 from semgen.retention import load_reviews
-from semgen.settings import ConfigError, Settings
+from semgen.settings import ENV_FILE, ConfigError, Settings
 from semgen.snomed import FsnError
 from semgen.umls import UmlsUnavailable, build_index
 
@@ -34,6 +36,9 @@ from semgen.umls import UmlsUnavailable, build_index
 def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="semgen", description="Knowledge-enriched clinical patient motifs from MIMIC "
                                                             "FHIR, followed by attribute removal.")
+    ap.add_argument("--env-file", type=Path, default=None,
+                    help="`.env` file with the SEMGEN_* locations (default: ./.env if present; the process "
+                         "environment wins over it)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     con = sub.add_parser("construct", help="run the motif pipeline over FHIR patient bundles")
     con.add_argument("--fhir-coded", type=Path, default=None,
@@ -52,10 +57,12 @@ def _parser() -> argparse.ArgumentParser:
                      help="JSON list of reviewed attribute-retention decisions")
 
     ui = sub.add_parser("umls-index", help="build the UMLS index the pipeline reads")
-    ui.add_argument("--umls-dir", type=Path, required=True,
-                    help="directory with the release's three .nlm files (extracted from the UMLS archive)")
+    ui.add_argument("--umls-dir", type=Path, default=None,
+                    help="directory with the release's three .nlm files, extracted from the UMLS archive "
+                         "(default: SEMGEN_UMLS_DIR)")
     ui.add_argument("--optimuskg", type=Path, default=None, help="OptimusKG release (default: SEMGEN_OPTIMUSKG_DIR)")
-    ui.add_argument("--out", type=Path, required=True, help="index directory: must be new or empty")
+    ui.add_argument("--out", type=Path, default=None,
+                    help="index directory: must be new or empty (default: SEMGEN_UMLS_INDEX)")
 
     srv = sub.add_parser("serve", help="run the HTTP API (requires: pip install 'semgen[api]')")
     srv.add_argument("--host", default="127.0.0.1")
@@ -103,12 +110,16 @@ def _serve(args: argparse.Namespace) -> int:
 
 
 def _umls_index(args: argparse.Namespace) -> int:
-    kg_dir = args.optimuskg or Settings.from_env().optimuskg_dir
-    if kg_dir is None:
-        print("error: umls-index needs an OptimusKG release (--optimuskg or SEMGEN_OPTIMUSKG_DIR)", file=sys.stderr)
-        return 2
+    s = Settings.from_env()
+    kg_dir, umls_dir, out = args.optimuskg or s.optimuskg_dir, args.umls_dir or s.umls_dir, args.out or s.umls_index_dir
+    for value, what in ((kg_dir, "an OptimusKG release (--optimuskg or SEMGEN_OPTIMUSKG_DIR)"),
+                        (umls_dir, "a UMLS release directory (--umls-dir or SEMGEN_UMLS_DIR)"),
+                        (out, "an index directory (--out or SEMGEN_UMLS_INDEX)")):
+        if value is None:
+            print(f"error: umls-index needs {what}", file=sys.stderr)
+            return 2
     kg = OptimusKG.open(Path(kg_dir).resolve())
-    manifest = build_index(args.umls_dir, kg.umls_cuis_of(("disease", "phenotype")), kg.digest, args.out)
+    manifest = build_index(umls_dir, kg.umls_cuis_of(("disease", "phenotype")), kg.digest, out)
     print(" ".join(f"{k}={v}" for k, v in sorted(manifest["rows"].items())))
     return 0
 
@@ -118,6 +129,8 @@ COMMANDS = {"construct": _construct, "umls-index": _umls_index, "serve": _serve}
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.env_file is not None:       # read by every settings lookup of this process (``semgen.settings.environment``)
+        os.environ[ENV_FILE] = str(args.env_file)
     try:
         return COMMANDS[args.cmd](args)
     except (ConfigError, FileNotFoundError, FsnError, KnowledgeUnavailable, FhirError, UmlsUnavailable,

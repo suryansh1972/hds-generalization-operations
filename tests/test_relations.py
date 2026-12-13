@@ -105,6 +105,9 @@ def test_causative_agent_is_contextual_never_a_cause_claim():
 
 
 class FakeUmls:
+    def cuis(self, sab, code):
+        return frozenset()
+
     def medrt(self, cui1, cui2):
         return frozenset({"may_treat"}) if (cui1, cui2) == ("C1", "C_DRUG") else frozenset()
 
@@ -181,6 +184,7 @@ def parent_hierarchy():
 class Node:
     def __init__(self, cuis, name="n", kinds=("disease",)):
         self.umls_cuis, self.name, self.kinds = tuple(cuis), name, kinds
+        self.drugbank_ids: tuple[str, ...] = ()
 
 
 class ParentKg:
@@ -292,3 +296,44 @@ def test_a_parent_never_supplies_evidence_for_a_subtype_with_its_own_causative_o
     same = ConceptModel(None, {SCT_CHILD: ((CAUSE, "70", "1"),), SCT_PARENT: ((CAUSE, "70", "1"),)}, {"source": "s"})
     s = src(kg=ParentKg(), umls=ParentUmls(), hierarchy=h, concept_model=same)
     assert [r.status for r in parent_medrt_relations(an, a, s)] == ["qualifying"]
+
+
+# --- C2: MED-RT read with the disease's verified SNOMED CT concepts and the drug node's DrugBank concepts ------------
+class ConceptUmls:
+    """Disease SNOMED CT code DIS is concept C_DIS; DrugBank DB1 is concept C_DB. MED-RT: C_DIS may_treat C_DB, and
+    one row in the reverse orientation (drug as CUI1), which is never read."""
+
+    def cuis(self, sab, code):
+        return frozenset({("SNOMEDCT_US", DIS): {"C_DIS"}, ("DRUGBANK", "DB1"): {"C_DB"}}.get((sab, code), ()))
+
+    def medrt(self, cui1, cui2):
+        return frozenset({("C_DIS", "C_DB"): {"may_treat"}, ("C_DB", "C_OTHER"): {"may_treat"}}.get((cui1, cui2), ()))
+
+
+class DrugKg:
+    def node(self, n):
+        node = Node([], name=n, kinds=("drug",))
+        node.drugbank_ids = ("DB1",) if n == "DRUG" else ()
+        return node
+
+    def drug_disease(self, drug, disease):
+        return ()
+
+
+def _drug_product(accepted, kg_id="DRUG"):
+    ing = Resolution(fact_id="M/1", target="drug", code=SUB, kg_id=kg_id, relation="equivalent", accepted=accepted)
+    return attrs(products={"rx|1": (Product("rx|1", "drug", ("rx|1",), (ing,)), [fact("M/1", "medication")])})
+
+
+def test_medrt_reads_the_disease_snomed_concept_and_the_drug_node_drugbank_concept():
+    a = Anchor("P", "CODE:x", None, "record_code", [fact("Condition/d", "condition")], {DIS}, set())   # no record CUI
+    out = medrt_relations(a, _drug_product(True), src(umls=ConceptUmls(), kg=DrugKg()))
+    assert [(r.relation_type, r.status, r.source_ids) for r in out] == [
+        ("MEDRT_may_treat", "qualifying", ("mrrel:C_DB->C_DIS:may_treat",))]
+
+
+def test_medrt_never_reads_the_drug_node_of_an_unaccepted_ingredient_nor_a_reversed_row():
+    a = Anchor("P", "CODE:x", None, "record_code", [fact("Condition/d", "condition")], {DIS}, set())
+    assert medrt_relations(a, _drug_product(False), src(umls=ConceptUmls(), kg=DrugKg())) == []
+    other = Anchor("P", "UMLS:C_OTHER", None, "record_code", [fact("Condition/d", "condition")], set(), {"C_OTHER"})
+    assert medrt_relations(other, _drug_product(True), src(umls=ConceptUmls(), kg=DrugKg())) == []

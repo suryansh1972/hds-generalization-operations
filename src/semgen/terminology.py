@@ -210,6 +210,10 @@ class Terminology:
             self._assessed[key] = tuple(v for _, v in sorted(out.items()))
         return self._assessed[key]
 
+    def status_record(self, f: Fact) -> str | None:
+        """The record's history / status / external-cause code, if it has one."""
+        return self._status_record(f)
+
     def _status_record(self, f: Fact) -> str | None:
         """The record's history / status / external-cause code, if it has one (the classification's own chapters)."""
         prefixes = self.policy.section("hds_mapping")["status_code_prefixes"]
@@ -413,14 +417,23 @@ class Terminology:
         ``equivalent``), and (3) no contradiction. A disease node the KG's own cross-references name for a record code
         that is a **descendant** of the candidate (``DIS-DIS PARENT``) is a narrower association (MONDO files rare
         forms under the general ICD code), not a contradiction; any other node is. When a cross-reference names the
-        candidate too, the relation is ``exact``. A cross-reference alone never resolves a disease."""
+        candidate too, the relation is ``exact``. A cross-reference alone never resolves a disease.
+
+        When the record codes name several concepts (an ICD code and the record's own SNOMED CT code are filed under
+        different concepts), the record's own SNOMED CT codes are read alone (``_snomed_concept``): they must name
+        exactly one concept, held by exactly one disease node, with the same contradiction check. The relation is
+        ``kg_broader`` when UMLS states the node's concept broader (``PAR`` / ``RB``) than any other record concept,
+        so the more specific diagnosis keeps its own identity under the node."""
         assert self.kg is not None
         if self.umls is None:
             return None
         codes = self.record_codes(f)
         one = self.concept(codes)
+        via_snomed: tuple[str, ...] = ()
         if one is None:
-            return None
+            if (found := self._snomed_concept(f, codes)) is None:
+                return None
+            one, via_snomed = found
         cands = sorted(n for n in self.kg.nodes_by_cui(one) if self.disease_type(n)[0] == "disease")
         if len(cands) != 1:
             return None
@@ -435,11 +448,27 @@ class Terminology:
                                                                 *(f"kg_xref->{x}" for x in contradicting), *hds_ev),
                               reason="independent resolution contradicted by KG cross-references")
         _, tev = self.disease_type(n)
-        return Resolution(fact_id=f.fact_id, target="disease", kg_id=n, relation="exact" if n in xref else "equivalent",
+        relation: Relation = "exact" if n in xref else "equivalent"
+        via: tuple[str, ...] = ()
+        if via_snomed:
+            others = sorted(self.cuis(codes) - {one})
+            up = sorted(c for c in others if self.umls.relations(c, one) & {"PAR", "RB"})
+            relation = "kg_broader" if up else relation
+            via = (*(f"record_snomed:{c}" for c in via_snomed), *(f"other_record_concept:{c}" for c in others),
+                   *(f"umls_rel:PAR/RB:{c}->{one}" for c in up))
+        return Resolution(fact_id=f.fact_id, target="disease", kg_id=n, relation=relation,
                           accepted=True, disease_type="disease",
-                          evidence=("independent_of_hds", f"umls_same_cui:{one}",
+                          evidence=("independent_of_hds", f"umls_same_cui:{one}", *via,
                                     *(f"kg_xref->{x}" for x in xref if x == n),
                                     *(f"kg_xref_narrower->{x}" for x in narrower), *hds_ev, *tev))
+
+    def _snomed_concept(self, f: Fact, codes: tuple[tuple[str, str], ...]) -> tuple[str, tuple[str, ...]] | None:
+        """The one UMLS concept the record's own SNOMED CT codes name (active codes only), or None. Only codings the
+        record itself states are read; an HDS-added code is never used here."""
+        assert self.umls is not None
+        own = sorted(c for sab, c in codes if sab == "SNOMEDCT_US" and (self.h is None or self.h.is_active(c)))
+        cuis = {cui for c in own for cui in self.umls.cuis("SNOMEDCT_US", c)}
+        return (next(iter(cuis)), tuple(own)) if own and len(cuis) == 1 else None
 
     def resolve_finding(self, f: Fact) -> Resolution:
         """The KG phenotype node of a derived finding (an HDS reading of an Observation)."""

@@ -1,11 +1,13 @@
 """Deterministic export of a pipeline run (no timestamps, no machine-specific paths), all-or-nothing.
 
 Files: ``run_header.json`` (versions, policy, sources, input digests), ``patients.jsonl`` (patient graph summary,
-candidate and bucketing counts), ``candidates.jsonl`` (every recorded disease candidate with its qualification
+candidate and bucketing counts), ``patient_records.jsonl`` (each patient's original record as stated, before any motif), ``candidates.jsonl`` (every recorded disease candidate with its qualification
 status), ``diagnoses.jsonl`` (one assessment per recorded Condition), ``derived_facts.jsonl`` (every derived statement of the
 coded build with its status and support), ``motifs.jsonl`` (complete knowledge-enriched
 motifs with asserted / derived / context members, supporting relations and retention decisions),
-``reduced_motifs.jsonl`` (the attribute-removal projection of each motif), ``relations.jsonl`` (every typed relation
+``reduced_motifs.jsonl`` (the attribute-removal projection of each motif, with its recorded-context references),
+``encounter_context.jsonl`` (each patient's recorded events by stay and encounter, once each; motifs and patterns refer
+to it), ``context_patterns.jsonl`` (context-only disease patterns and unresolved clinical records), ``relations.jsonl`` (every typed relation
 record with its status), ``mappings.jsonl`` (terminology resolutions), ``references.jsonl`` (unresolvable
 references) and ``report.json`` (coverage counts). The run header records content hashes only, never local paths.
 """
@@ -55,6 +57,7 @@ def reduced_motif(m: PatientMotif) -> dict:
     return {"motif_id": m.motif_id, "patient_id": m.patient_id, "disease_key": m.disease_key,
             "disease_label": m.disease_label, "diseases": list(m.diseases), "dependencies": list(m.dependencies),
             "reduced_qualifies": m.reduced_qualifies,
+            "recorded_context": m.recorded_context,
             "removed_member_ids": sorted(x.member_id for x in m.members if x.member_id not in keep),
             "members": [{**x.model_dump(mode="json"), "transferred_evidence": transferred.get(x.member_id, [])}
                         for x in m.members if x.member_id in keep],
@@ -122,6 +125,9 @@ def construct_documents(run: ConstructRun, header: dict) -> dict[str, list[dict]
                       "candidates_by_status": dict(sorted(Counter(c.status for c in p.candidates).items())),
                       "diagnosis_facts": len(p.diagnoses), "unresolved": len(p.unresolved),
                       "observations_by_bucket_status": p.bucket_status, "buckets": p.bucket_counts} for p in ps],
+        "patient_records": [p.record for p in ps if p.record],
+        "encounter_context": [p.context for p in ps if p.context],
+        "context_patterns": [x for p in ps for x in p.patterns],
         "candidates": [dump(c) for p in ps for c in p.candidates],
         "diagnoses": [dump(d) for p in ps for d in p.diagnoses],
         "derived_facts": [dump(d) for p in ps for d in p.derived],

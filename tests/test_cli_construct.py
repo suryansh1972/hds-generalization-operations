@@ -9,13 +9,14 @@ from pathlib import Path
 import pytest
 
 from semgen import cli
+from semgen.settings import environment
 from tests.support import motif_data as D
 
 REPO = Path(__file__).resolve().parents[1]
 RF2 = REPO / "tests" / "fixtures" / "rf2"
-FILES = {"run_header.json", "patients.jsonl", "candidates.jsonl", "diagnoses.jsonl", "derived_facts.jsonl", "motifs.jsonl",
+FILES = {"run_header.json", "patients.jsonl", "patient_records.jsonl", "encounter_context.jsonl", "context_patterns.jsonl", "candidates.jsonl", "diagnoses.jsonl", "derived_facts.jsonl", "motifs.jsonl",
          "reduced_motifs.jsonl", "relations.jsonl", "mappings.jsonl", "references.jsonl", "report.json"}
-REAL_ENV = {k: os.environ.get(k) for k in ("SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
+REAL_ENV = {k: environment().get(k) for k in ("SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
                                            "SEMGEN_UMLS_INDEX", "SEMGEN_RF2_DIR", "SEMGEN_CACHE_DIR")}
 
 
@@ -25,6 +26,7 @@ def _clean_env(monkeypatch, tmp_path):
         if k.startswith("SEMGEN_"):
             monkeypatch.delenv(k)
     monkeypatch.setenv("SEMGEN_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("SEMGEN_ENV_FILE", "")      # hermetic: a developer's ./.env is not read
 
 
 @pytest.fixture(scope="module")
@@ -52,7 +54,7 @@ def test_construct_writes_the_contract_files(world, tmp_path, capsys):
 
 
 def test_byte_identical_across_hash_seeds_and_output_parents(world, tmp_path):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SEMGEN_")} | {"SEMGEN_CACHE_DIR": str(tmp_path)}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SEMGEN_")} | {"SEMGEN_CACHE_DIR": str(tmp_path), "SEMGEN_ENV_FILE": ""}
     outs = []
     for seed, parent in (("0", "a"), ("12345", "b/deeper")):
         (tmp_path / parent).mkdir(parents=True)

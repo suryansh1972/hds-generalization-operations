@@ -22,11 +22,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from semgen.model import AppliesTo, Blocked, Interval, Node, Subject, TestIdentity
-from semgen.settings import ConfigError, env_path
+from semgen.settings import ENV, ConfigError, env_path
 
 OP = "normative_bucketing"
-ENV_DB = "SEMGEN_MAYO_DB"
-ENV_TEST_MAP = "SEMGEN_MAYO_TEST_MAP"
+ENV_DB = ENV["mayo_db"]
+ENV_TEST_MAP = ENV["mayo_test_map"]
 # The one Mayo refrange.sqlite build this code was reviewed against (content pin; a different file is a ConfigError).
 MAYO_SHA256 = "3edbad893eaca3825a3f161cf7c0b60df4026ff17f32ebf14d3c3a7fa4b4a107"
 MAP_COLUMNS = ("system", "code", "mnemonic", "analyte", "specimen", "page_ref", "reviewed_by")
@@ -35,6 +35,8 @@ _RANGE_COLUMNS = ("range_id", "mnemonic", "analyte", "sex", "age_min_days", "age
 _LOW_CLOSED = {">=": True, ">": False, "=": True}
 _HIGH_CLOSED = {"<=": True, "<": False, "=": True}
 ANY_SEX = "any"
+BELOW, WITHIN, ABOVE = "below_reference_interval", "within_reference_interval", "above_reference_interval"
+OUT_OF_RANGE = (BELOW, ABOVE)   # the buckets that state an abnormal reading (one definition for every consumer)
 
 
 @dataclass(frozen=True)
@@ -147,10 +149,10 @@ def buckets(r: Interval) -> list[tuple[str, Interval]]:
     """
     out: list[tuple[str, Interval]] = []
     if r.lo is not None:
-        out.append(("below_reference_interval", Interval(lo=None, hi=r.lo, hi_closed=not r.lo_closed, unit=r.unit)))
-    out.append(("within_reference_interval", r))
+        out.append((BELOW, Interval(lo=None, hi=r.lo, hi_closed=not r.lo_closed, unit=r.unit)))
+    out.append((WITHIN, r))
     if r.hi is not None:
-        out.append(("above_reference_interval", Interval(lo=r.hi, lo_closed=not r.hi_closed, hi=None, unit=r.unit)))
+        out.append((ABOVE, Interval(lo=r.hi, lo_closed=not r.hi_closed, hi=None, unit=r.unit)))
     return out
 
 

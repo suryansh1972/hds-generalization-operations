@@ -51,6 +51,7 @@ from semgen.concept_model import ConceptModel
 from semgen.fhir import Encounter, Fact
 from semgen.knowledge import OptimusKG
 from semgen.model import _Frozen
+from semgen.refrange import OUT_OF_RANGE
 from semgen.snomed import Hierarchy
 from semgen.terminology import MotifPolicy, Resolution
 from semgen.umls import UmlsIndex
@@ -215,7 +216,7 @@ def phenotype_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[Rel
         rows.setdefault(r.phenotype, []).append(r)
     grouped: dict[tuple[AttributeKind, str], list[Fact]] = {}
     for f, res, b in a.findings:
-        if res.accepted and res.kg_id and b in ("below_reference_interval", "above_reference_interval"):
+        if res.accepted and res.kg_id and b in OUT_OF_RANGE:
             grouped.setdefault(("measurement_phenotype", res.kg_id), []).append(f)
     own = {f.fact_id for f in anchor.facts}
     for f, cls, res in a.conditions:
@@ -328,8 +329,13 @@ def indication_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[Re
 
 # --- R3 ------------------------------------------------------------------------------------------------------------
 def _ingredient_concepts(ing: Resolution, a: Attributes, src: Sources) -> list[tuple[str, frozenset[str]]]:
-    """(match label, concepts) to read for an ingredient: its own, then its permitted base substance."""
-    out = [("exact", a.ingredient_cuis.get(ing.code or "", frozenset()))]
+    """(match label, concepts) to read for an ingredient: its own, then its permitted base substance. Its own are the
+    UMLS concept of its SNOMED CT substance and, for an accepted ingredient (substance and KG drug share a UMLS
+    concept), the concepts of the drug node's DrugBank cross-references (the same drug, verified)."""
+    own = set(a.ingredient_cuis.get(ing.code or "", frozenset()))
+    if ing.accepted and ing.kg_id and src.kg is not None and src.umls is not None and (node := src.kg.node(ing.kg_id)):
+        own |= {c for db in node.drugbank_ids for c in src.umls.cuis("DRUGBANK", db)}
+    out = [("exact", frozenset(own))]
     if ing.base_code and src.umls is not None:
         base = src.umls.cuis("SNOMEDCT_US", ing.base_code)
         if len(base) == 1:
@@ -346,16 +352,33 @@ def _medrt_hits(diseases: set[str], ing: Resolution, a: Attributes, src: Sources
         if hits:   # MRREL rows (CUI1 = disease, CUI2 = drug): RELA names the drug's relation
             return hits, label
     return set(), "exact"
+
+
+def disease_concepts(anchor: Anchor, src: Sources) -> set[str]:
+    """The UMLS concepts a recorded disease is verified to be: its own (``Anchor.cuis``) and the one concept of each of
+    its SNOMED CT codes that stand for it in reasoning (the record's own, or HDS codes verified equivalent). Never a
+    broader code's concept."""
+    out = set(anchor.cuis)
+    if src.umls is not None:
+        for c in sorted(anchor.snomed):
+            if len(found := src.umls.cuis("SNOMEDCT_US", c)) == 1:
+                out |= found
+    return out
+
+
 def medrt_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[RelationRecord]:
-    if src.umls is None or not anchor.cuis:
+    if src.umls is None:
+        return []
+    diseases = disease_concepts(anchor, src)
+    if not diseases:
         return []
     relas = set(src.policy.section("medrt_relation")["relas"])
     out = []
     for key, (product, occ) in sorted(a.products.items()):
         for ing in product.ingredients:
-            if not ing.code:   # MED-RT is read through the ingredient's own concept, not the KG drug node
+            if not ing.code:   # MED-RT is read through the ingredient's concepts (``_ingredient_concepts``)
                 continue
-            hits, via = _medrt_hits(anchor.cuis, ing, a, src, relas)
+            hits, via = _medrt_hits(diseases, ing, a, src, relas)
             for rela, i, d in sorted(hits):
                 out.append(_record(anchor, "medication", key, occ, a.encounters, relation_type=f"MEDRT_{rela}",
                                    direction="drug->disease", match=via, source="UMLS MED-RT",
@@ -426,9 +449,11 @@ def disease_hierarchy_relations(anchor: Anchor, a: Attributes, src: Sources) -> 
     if h is None or not (anchor.snomed or anchor.broader):
         return []
     mine = {f.stay_id for f in anchor.facts if f.stay_id}
+    cc = src.policy.section("condition_classes")
+    condition_tags = {*cc["disease_tags"], *cc["finding_tags"]}   # the semantic tags of a clinical condition
     out = []
     for oc, occ in sorted(_other_diseases(anchor, a).items()):
-        if h.semantic_tag(oc) not in ("disorder", "finding"):
+        if h.semantic_tag(oc) not in condition_tags:
             continue
         theirs = {f.stay_id for f in occ if f.stay_id}
         for s in sorted(anchor.snomed | anchor.broader):
@@ -669,7 +694,7 @@ def _contraindicated(anchor: Anchor, product: Product, a: Attributes, src: Sourc
         if src.kg is not None and anchor.kg_id and ing.kg_id and ing.accepted:
             if any(r.relation == relation for r in src.kg.drug_disease(ing.kg_id, anchor.kg_id)):
                 return f"{ing.kg_id} is contraindicated for {anchor.kg_id}"
-        if src.umls is not None and ing.code and _medrt_hits(anchor.cuis, ing, a, src, relas)[0]:
+        if src.umls is not None and ing.code and _medrt_hits(disease_concepts(anchor, src), ing, a, src, relas)[0]:
             return f"MED-RT contraindicates {ing.code} for the recorded disease"
     return ""
 
