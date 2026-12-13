@@ -124,13 +124,15 @@ HTTP: `GET /health`, `GET /ready`, `GET /v1/config`, `POST /v1/construct` (body
 
 ## 6. Settings reference
 
-Flags win over `Settings(...)` arguments, which win over the environment. semgen does not read `.env` files itself (see
-`.env.example`).
+Flags win over `Settings(...)` arguments, which win over exported variables, which win over the `.env` file. semgen reads
+`./.env` itself (copy `.env.example`); `SEMGEN_ENV_FILE` or `--env-file` names another file, and an empty `SEMGEN_ENV_FILE`
+reads none. Nothing in the source tree points at a data location.
 
 | Variable | Meaning |
 |---|---|
 | `SEMGEN_FHIR_CODED_DIR` | the HDS coded build: a directory or `.zip` |
 | `SEMGEN_OPTIMUSKG_DIR` | OptimusKG release directory |
+| `SEMGEN_UMLS_DIR` | the UMLS release directory (three `.nlm` files): input of `semgen umls-index` |
 | `SEMGEN_UMLS_INDEX` | the index built by `semgen umls-index` |
 | `SEMGEN_RF2_DIR` | SNOMED CT RF2 release root (or its `Snapshot` directory) |
 | `SEMGEN_CACHE_DIR` | cache of the parsed SNOMED CT release (default `~/.cache/semgen`) |

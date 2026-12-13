@@ -16,6 +16,8 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from semgen.encounter_context import ATTRIBUTION, row_events
+
 if TYPE_CHECKING:
     from semgen.pipeline import PatientRun
 
@@ -182,6 +184,66 @@ def _coding_and_derived(results: Sequence[PatientRun], motifs: list) -> dict:
     }
 
 
+def _recorded_context(results: Sequence[PatientRun]) -> dict:
+    """Recorded encounter context, counted apart from knowledge-supported attributes (unique occurrences per patient,
+    unique concepts, and repeated motif memberships kept separate). Context is encounter membership, not recall of
+    clinical relationships."""
+    events: Counter[str] = Counter()
+    duplicates = 0
+    in_motif_scope: Counter[str] = Counter()
+    in_any_scope: Counter[str] = Counter()
+    memberships: Counter[str] = Counter()
+    attribution: dict[str, Counter[str]] = {a: Counter() for a in ATTRIBUTION}
+    concepts_per_motif: list[int] = []
+    cross_stay_motifs = 0
+    patterns: Counter[str] = Counter()
+    pattern_dx = unresolved_dx = without_encounter = 0
+    for r in results:
+        ev = row_events(r.context)
+        ids = [fid for v in ev.values() for fid, _ in v]
+        duplicates += len(ids) - len(set(ids))
+        kind_of = {fid: k for v in ev.values() for fid, k in v}
+        events.update(kind_of.values())
+        without_encounter += sum(r.context.get("without_encounter", {}).get("events_by_kind", {}).values())
+        motif_scope: set[str] = set()
+        any_scope: set[str] = set()
+        for m in r.motifs:
+            rc = m.recorded_context
+            encs = {e for s in rc.get("scopes", ()) for e in s["encounter_ids"]}
+            mine = {fid for e in encs for fid, _ in ev.get(e, ())}
+            motif_scope |= mine
+            memberships.update(kind_of[f] for f in mine)
+            for a, c in rc.get("events_by_attribution", {}).items():
+                attribution[a].update(c)
+            concepts_per_motif.append(sum(rc.get("concepts_by_kind", {}).values()))
+            cross_stay_motifs += len(rc.get("stay_ids", ())) > 1
+        any_scope |= motif_scope
+        for p in r.patterns:
+            patterns[p["category"]] += 1
+            if p["category"] == "context_only_disease_pattern":
+                pattern_dx += len(p["diagnosis_occurrences"])
+                any_scope |= {fid for s in p["recorded_context"]["scopes"] for e in s["encounter_ids"]
+                              for fid, _ in ev.get(e, ())}
+            else:
+                unresolved_dx += len(p["occurrences"])
+        in_motif_scope.update(kind_of[f] for f in motif_scope)
+        in_any_scope.update(kind_of[f] for f in any_scope)
+    return {
+        "recorded_events_by_kind": dict(sorted(events.items())),
+        "recorded_events_without_encounter": without_encounter,
+        "recorded_event_duplicates": duplicates,
+        "recorded_events_in_supported_motif_context_by_kind": dict(sorted(in_motif_scope.items())),
+        "recorded_events_in_any_context_by_kind": dict(sorted(in_any_scope.items())),
+        "recorded_context_motif_memberships_by_kind": dict(sorted(memberships.items())),
+        "recorded_context_events_by_attribution": {a: dict(sorted(c.items())) for a, c in attribution.items()},
+        "recorded_context_concepts_per_motif": _dist(concepts_per_motif),
+        "motifs_with_context_in_several_stays": cross_stay_motifs,
+        "context_patterns_by_category": dict(sorted(patterns.items())),
+        "diagnosis_facts_in_context_only_patterns": pattern_dx,
+        "diagnosis_facts_in_unresolved_records": unresolved_dx,
+    }
+
+
 def summary(results: Sequence[PatientRun]) -> dict:
     motifs = [m for r in results for m in r.motifs]
     cands = [c for r in results for c in r.candidates]
@@ -245,6 +307,7 @@ def summary(results: Sequence[PatientRun]) -> dict:
         **_coding_and_derived(results, motifs),
         **_groups(results),
         **_enrichment(motifs),
+        **_recorded_context(results),
         "candidates": len(cands),
         "candidates_by_status": dict(sorted(Counter(c.status for c in cands).items())),
         "candidates_by_key_kind": dict(sorted(Counter(c.disease_key.split(":", 1)[0] for c in cands).items())),

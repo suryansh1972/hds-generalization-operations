@@ -37,8 +37,8 @@ from semgen.pipeline import ConstructRun, ConstructSources, PatientRun, open_sou
 from semgen.retention import RetentionReview, load_reviews
 from semgen.settings import Settings
 
-RUN_SECTIONS = ("run_header", "patients", "candidates", "diagnoses", "derived_facts", "motifs", "reduced_motifs", "relations", "mappings",
-                "references", "report")
+RUN_SECTIONS = ("run_header", "patients", "patient_records", "encounter_context", "context_patterns", "candidates",
+                "diagnoses", "derived_facts", "motifs", "reduced_motifs", "relations", "mappings", "references", "report")
 
 
 class MotifSet:

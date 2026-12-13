@@ -40,6 +40,7 @@ def test_a_written_run_reads_back_identically(world, tmp_path):
 
 def test_unconfigured_input_is_an_error_not_an_empty_result(monkeypatch):
     monkeypatch.delenv("SEMGEN_FHIR_CODED_DIR", raising=False)
+    monkeypatch.setenv("SEMGEN_ENV_FILE", "")      # and no ./.env
     with pytest.raises(Exception, match="no coded FHIR build"):
         semgen.find_motifs()
 

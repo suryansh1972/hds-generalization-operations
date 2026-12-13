@@ -121,6 +121,49 @@ export interface Motif {
   reference_context?: Record<string, any[]>;
   reduced_member_ids: string[];
   reduced_qualifies: boolean | null;
+  recorded_context?: RecordedContext;  // the diagnoses' encounters: references and counts, never members
+}
+
+/** what the encounters of a motif's (or pattern's) diagnoses hold: references into the patient's context */
+export type Attribution = "motif_diagnosis" | "supported" | "compatible" | "unresolved" | "encounter_membership";
+export interface ContextScope { encounter_id: string; stay_id: string; whole_stay: boolean; encounter_ids: string[]; diagnosis_fact_ids: string[] }
+export interface RecordedContext {
+  version: string; basis: string; scopes: ContextScope[]; stay_ids: string[];
+  diagnosis_occurrences_without_encounter: string[];
+  events_by_kind: Record<string, number>; concepts_by_kind: Record<string, number>;
+  events_by_attribution: Partial<Record<Attribution, Record<string, number>>>;
+  supported_events_outside_scope: Record<string, number>;
+  derived_statement_ids: string[];
+  context_relation_ids: Partial<Record<"contextual" | "unresolved", string[]>>;
+}
+
+/** one patient's recorded events by stay and encounter, each once (`encounter_context.jsonl`) */
+export interface ContextEncounter { encounter_id: string; parent: string | null; class: string | null; start: string | null; end: string | null }
+export interface ContextDiagnosis { fact_id: string; encounter_id: string; time: string | null; label: string; codes: string[];
+  condition_class: string | null; disease_key: string | null; outcome: string | null }
+export interface ContextProcedure { fact_id: string; encounter_id: string; time: string | null; end_time: string | null; label: string;
+  codes: string[]; snomed: string[] }
+export interface ContextGroup { key: string; label: string; encounter_id: string; events: (string | number | null)[][];
+  ingredient_set?: boolean; units?: string[]; numeric?: number; min?: number | null; max?: number | null;
+  buckets?: Record<string, number>; checks?: Record<string, number>; kg_id?: string | null }
+export interface ContextStay { stay_id: string; start: string | null; end: string | null; class: string | null;
+  encounters: ContextEncounter[]; diagnoses: ContextDiagnosis[]; procedures: ContextProcedure[];
+  medications: ContextGroup[]; observations: ContextGroup[]; findings: ContextGroup[];
+  derived: { derived_id: string; kind: string; concept: string; status: string }[] }
+export interface PatientContext { patient_id: string; events_by_kind: Record<string, number>; stays: ContextStay[];
+  without_encounter: { events_by_kind: Record<string, number>; diagnosis_fact_ids: string[]; procedure_fact_ids: string[] } }
+
+/** a recorded disease no supported motif holds, or a clinical record that is not a disease anchor */
+export interface ContextPattern {
+  pattern_id: string; category: "context_only_disease_pattern" | "unresolved_clinical_record"; patient_id: string;
+  disease_key?: string; disease_label?: string; disease_kg_id?: string | null; disease_mapping?: string; codes: string[];
+  qualification_unavailable?: { candidate_status: string; kg_identity: string | null; disease_mapping: string;
+    relations_by_status: Record<string, number>; summary: string; non_qualifying_by_reason: Record<string, number> };
+  diagnosis_occurrences?: { fact_id: string; stay_id: string | null; encounter_id: string | null; time: string | null; label: string }[];
+  recorded_context?: RecordedContext;
+  label?: string; condition_class?: string; reason?: string;
+  occurrences?: { fact_id: string; stay_id: string | null; encounter_id: string | null; time: string | null }[];
+  in_recorded_context_of?: string[];
 }
 
 export interface ReducedMotif {
@@ -144,6 +187,7 @@ export interface Relation {
   evidence: string[];
   reason: string;
   ingredient: string | null;
+  attribute_fact_ids?: string[];
 }
 
 export interface Candidate {
@@ -166,6 +210,27 @@ export interface PatientRow {
   candidates_by_status: Record<string, number>;
 }
 
+/** One patient's original record as the coded build states it, before any motif (`patient_records.jsonl`) */
+export interface RecordCode { system: string; code: string; display: string | null }
+export interface RecordEvent {            // a diagnosis or a procedure, one row each
+  fact_id: string; stay_id: string | null; time: string | null; end_time: string | null; label: string;
+  codes: RecordCode[]; category: string[]; status: string | null; text: string | null; resource_type: string;
+}
+export interface RecordItem {             // a medication or a measurement, all events of one item grouped
+  label: string; codes: RecordCode[]; category: string[]; events: number; first_time: string | null; last_time: string | null;
+  stay_ids: string[]; resource_types: string[];
+  doses?: string[]; routes?: string[]; statuses?: string[];
+  numeric_events?: number; units?: string[]; min?: number | null; max?: number | null; last_value?: string | null;
+  text_values?: Record<string, number>; recorded_ranges?: { low: number | null; high: number | null; unit: string | null }[];
+}
+export interface RecordStay { stay_id: string; start: string | null; end: string | null; class: string | null; encounters: number; facts: Record<string, number> }
+export interface PatientRecord {
+  patient_id: string; gender: string | null; birth_date: string | null; counts: Record<string, number>;
+  hds_derived_findings: number; no_stay_facts: number; stays: RecordStay[];
+  conditions: RecordEvent[]; procedures: RecordEvent[]; medications: RecordItem[]; observations: RecordItem[];
+  other: Record<string, number>;
+}
+
 export interface Run {
   header: any;
   report: any;
@@ -175,5 +240,8 @@ export interface Run {
   relations: Map<string, Relation>;      // relation id -> record
   candidates: Map<string, Candidate[]>;  // patient -> candidates
   byDisease: Map<string, Relation[]>;    // patient + disease key -> relation records
+  records: Map<string, PatientRecord>;   // patient -> original record (empty for runs written before the record file)
   derived: Map<string, Derived[]>;       // patient -> every derived statement of the coded build
+  context: (patient: string) => PatientContext | null;   // patient -> recorded events (parsed when first asked for)
+  patterns: Map<string, ContextPattern[]>;                // patient -> context-only patterns and unresolved records
 }

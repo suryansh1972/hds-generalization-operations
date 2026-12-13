@@ -134,3 +134,14 @@ def test_bucket_status_distinguishes_why_there_is_no_bucket(fhir):
     assert bucket(lab).status == "reference_source_unavailable"       # laboratory result, no fallback configured
     assert bucket(charted).status == "ineligible_observation_type"    # no laboratory reference source applies
     assert bucket(lab).blocked_reason == bucket(charted).blocked_reason == "mayo_unavailable"   # algorithm unchanged
+
+
+def test_record_view_states_the_original_record_only(fhir):
+    from semgen.record_view import record_summary
+    r = record_summary(record(fhir))
+    assert r["patient_id"] == "SYN-1" and r["hds_derived_findings"] > 0          # HDS findings are counted, never listed
+    assert {c["fact_id"] for c in r["conditions"]} >= {"Condition/c1", "Condition/c5"}
+    assert all(c["time"] for c in r["conditions"] if c["stay_id"])               # a diagnosis takes its stay's time
+    labs = {o["label"]: o for o in r["observations"]}
+    assert sum(o["events"] for o in r["observations"]) == r["counts"]["observation"]      # grouped, none dropped
+    assert [(o["units"], o["min"], o["max"]) for o in labs.values()] == [(["mg/dL"], 90.0, 300.0)]

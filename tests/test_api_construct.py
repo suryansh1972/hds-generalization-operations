@@ -20,7 +20,7 @@ pytestmark = pytest.mark.api
 REPO = Path(__file__).resolve().parents[1]
 RF2 = REPO / "tests" / "fixtures" / "rf2"
 LOOPBACK, REMOTE = ("127.0.0.1", 123), ("10.0.0.1", 123)
-SECTIONS = {"run_header", "patients", "candidates", "diagnoses", "derived_facts", "motifs", "reduced_motifs", "relations", "mappings",
+SECTIONS = {"run_header", "patients", "patient_records", "encounter_context", "context_patterns", "candidates", "diagnoses", "derived_facts", "motifs", "reduced_motifs", "relations", "mappings",
             "references", "report"}
 
 
@@ -201,6 +201,7 @@ def test_api_equals_the_cli(world, tmp_path, monkeypatch):
     import os
     for k in [k for k in os.environ if k.startswith("SEMGEN_") and k != "SEMGEN_CACHE_DIR"]:
         monkeypatch.delenv(k)          # the CLI reads SEMGEN_*; the app here gets explicit settings only
+    monkeypatch.setenv("SEMGEN_ENV_FILE", "")   # and no ./.env
     settings = settings_for(world, tmp_path / "cache", rf2_dir=RF2, optimuskg_dir=world["kg"],
                             umls_index_dir=world["umls"])
     app = create_app(settings=settings)
