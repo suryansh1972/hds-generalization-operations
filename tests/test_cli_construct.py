@@ -156,7 +156,7 @@ def test_commands(cmd):
     with pytest.raises(SystemExit) as e:
         cli.main([cmd, "--help"])
     assert e.value.code == 0
-    assert set(cli.COMMANDS) == {"serve", "construct", "umls-index"}
+    assert set(cli.COMMANDS) == {"serve", "construct", "umls-index", "annotate"}
 
 
 @pytest.mark.parametrize("old", ["run", "validate", "lift", "floor-report"])
@@ -213,3 +213,31 @@ def test_real_mimic_invariants(tmp_path, monkeypatch):
                                                                               "terminology_definition"}
     for r in rels.values():   # broader support is always labelled as such, never as an exact indication
         assert (r["evidence_class"] == "broader_external") == (r["qualifies"] and "broader_parent" in r["relation_type"])
+
+
+def test_annotate_marks_every_item_with_source_addition_and_retain_flag(world, tmp_path, capsys):
+    run, ann = tmp_path / "run", tmp_path / "ann"
+    assert cli.main(args(world, run)) == 0
+    assert cli.main(["annotate", str(run), "--out", str(ann)]) == 0
+    assert capsys.readouterr().out.strip().endswith("motifs=2 patients=1")
+    motifs = [json.loads(x) for x in (run / "motifs.jsonl").read_text().splitlines()]
+    annotated = [json.loads(x) for x in (ann / "motifs_annotated.jsonl").read_text().splitlines()]
+    assert [a["motif_id"] for a in annotated] == [m["motif_id"] for m in motifs]
+    for m, a in zip(motifs, annotated):
+        assert [i["member_id"] for i in a["items"]] == [x["member_id"] for x in m["members"]]
+        for i, x in zip(a["items"], m["members"]):
+            assert i["retain_flag"] in {"RETAIN", "REMOVE", "UNDECIDED", "NOT_SUBJECT_TO_REMOVAL"}
+            assert i["is_addition"] == (i["source"] != "patient_record")
+            if x["role"] == "context_concept":
+                assert i["source"] == "optimuskg_enrichment" and i["added_by_stage"].startswith("5")
+            if x["role"] in {"patient", "diagnosis", "observation"}:
+                assert i["source"] == "patient_record" and i["retain_flag"] == "NOT_SUBJECT_TO_REMOVAL"
+    assert {"motif_items.tsv", "motif_links.tsv", "summary.json", "readable"} <= {p.name for p in ann.iterdir()}
+
+
+def test_annotate_refuses_a_non_empty_output_directory(world, tmp_path):
+    run, ann = tmp_path / "run", tmp_path / "ann"
+    assert cli.main(args(world, run)) == 0
+    ann.mkdir()
+    (ann / "x").write_text("")
+    assert cli.main(["annotate", str(run), "--out", str(ann)]) != 0

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `semgen annotate RUN --out DIR` (`semgen.annotate`): annotated export of a construct run. Every motif item is marked
+  with its source (patient record, derived reading, OptimusKG / UMLS identity, OptimusKG enrichment), whether it is an
+  addition to the record and which stage added it, why it is in the motif (each link with its source), and its retain
+  flag before attribute removal (`RETAIN`, `REMOVE`, `UNDECIDED`, `NOT_SUBJECT_TO_REMOVAL`). Reads only the run files;
+  the pipeline and its outputs are unchanged.
 - New run file `patient_records.jsonl` (`semgen.record_view`): each patient's original record as stated, before any motif
   (stays, diagnoses, procedures, grouped medications and measurements). The explorer opens a patient on it.
 - **Recorded encounter context** (stage 5, `semgen.encounter_context`): every motif names the encounters of its

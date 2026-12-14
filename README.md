@@ -115,6 +115,7 @@ Lower layers stay importable: `semgen.pipeline.open_sources` / `run_construct`, 
 ```
 semgen construct   run the pipeline and write the run files        (--retention-reviews FILE for reviewed removals)
 semgen umls-index  build the UMLS index the pipeline reads
+semgen annotate    annotated export of a run: source, addition and retain flag of every motif item   RUN --out DIR
 semgen serve       run the HTTP API (needs the api extra)          [--host 127.0.0.1] [--port 8000]
 ```
 
@@ -146,6 +147,21 @@ motifs), `reduced_motifs.jsonl`, `relations.jsonl` (every typed relation record 
 `derived_facts.jsonl` (every derived statement with its status), `references.jsonl`, `report.json`. Every clinical member
 lists its `codings` (record and HDS) and its `longitudinal` derived statements. A motif member's `prov` is `asserted` (recorded), `derived` (bucket, reading) or `context`
 (external knowledge or terminology).
+
+**Annotated export** (`semgen annotate RUN --out DIR`, `semgen.annotate`): reads a run's `motifs.jsonl`,
+`reduced_motifs.jsonl` and `relations.jsonl` and marks every motif item with
+- `source`: `patient_record` (a FHIR resource), `derived_from_patient_record` (bucket, measurement read as a phenotype),
+  `optimuskg_identity` / `umls_identity` (the concept a recorded diagnosis resolves to) or `optimuskg_enrichment` (external
+  knowledge, never a patient finding, with its OptimusKG rows and original sources);
+- `is_addition`, `addition_type` and `added_by_stage` (1 record, 2 bucketing, 3 terminology, 5 enrichment);
+- `why_in_motif`: the links that tie it to the motif, each with its source (relation records, OptimusKG rows, FHIR references);
+- `retain_flag`, decided on the full motif before attribute removal: `RETAIN`, `REMOVE` (with `retention_reason` and
+  `merged_into`), `UNDECIDED` (kept until reviewed) or `NOT_SUBJECT_TO_REMOVAL` (patient, diagnoses, observations, buckets,
+  disease identities), and `kept_in_reduced_motif`.
+
+It writes `motifs_annotated.jsonl` (one line per motif with items, links and recorded context), `motif_items.tsv`,
+`motif_links.tsv`, `summary.json` (items by source and retain flag) and `readable/<patient>.md`. The output holds patient
+data: keep it under the data use agreement.
 
 **Explorer UI** (`demo-ui/`, React + Vite, no extra dependencies): draws patients, disease groups, the clinical core / enriched /
 reduced views, typed relations with their evidence, drug-interaction exposure and possible links between motifs.

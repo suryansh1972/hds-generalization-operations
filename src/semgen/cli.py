@@ -64,6 +64,11 @@ def _parser() -> argparse.ArgumentParser:
     ui.add_argument("--out", type=Path, default=None,
                     help="index directory: must be new or empty (default: SEMGEN_UMLS_INDEX)")
 
+    ann = sub.add_parser("annotate", help="annotated export of a construct run: source, addition and retain flag "
+                                          "of every motif item")
+    ann.add_argument("run", type=Path, help="output directory of `semgen construct`")
+    ann.add_argument("--out", type=Path, required=True, help="output directory: must be new or empty")
+
     srv = sub.add_parser("serve", help="run the HTTP API (requires: pip install 'semgen[api]')")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8000)
@@ -124,7 +129,15 @@ def _umls_index(args: argparse.Namespace) -> int:
     return 0
 
 
-COMMANDS = {"construct": _construct, "umls-index": _umls_index, "serve": _serve}
+def _annotate(args: argparse.Namespace) -> int:
+    from semgen.annotate import annotate_run
+    check_output_dir(args.out)
+    summary = annotate_run(args.run, args.out)
+    print(f"motifs={summary['motifs']} patients={summary['patients']}")
+    return 0
+
+
+COMMANDS = {"construct": _construct, "umls-index": _umls_index, "annotate": _annotate, "serve": _serve}
 
 
 def main(argv: list[str] | None = None) -> int:
