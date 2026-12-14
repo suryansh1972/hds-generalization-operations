@@ -94,3 +94,6 @@ exemptions:
   - value: "363698007"
     file: src/semgen/resources/motif_policy.json
     reason: "SNOMED CT concept-model attribute 'Finding site': a parent sufficiently defined by it alone is an anatomical grouping whose statements are not transferred; a relationship type, not a clinical concept"
+  - value: "FHIR Condition (finding / symptom)"
+    file: src/semgen/annotate.py
+    reason: "export label naming the FHIR resource type an item was read from; not a clinical concept and not used for any decision"
