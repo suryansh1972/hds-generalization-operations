@@ -97,3 +97,18 @@ exemptions:
   - value: "FHIR Condition (finding / symptom)"
     file: src/semgen/annotate.py
     reason: "export label naming the FHIR resource type an item was read from; not a clinical concept and not used for any decision"
+  - value: "363704007"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Procedure site': read with the procedure's morphology (R5b); a relationship type, not a clinical concept"
+  - value: "405813007"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Procedure site - Direct' (R5b); a relationship type, not a clinical concept"
+  - value: "363700003"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Direct morphology' (R5b); a relationship type, not a clinical concept"
+  - value: "116676008"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Associated morphology' of a disorder (R5b); a relationship type, not a clinical concept"
+  - value: "363705008"
+    file: src/semgen/resources/motif_policy.json
+    reason: "SNOMED CT concept-model attribute 'Has definitional manifestation' (R9); a relationship type, not a clinical concept"

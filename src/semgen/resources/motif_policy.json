@@ -1,6 +1,6 @@
 {
   "_comment": "Declared motif policy (final six-stage pipeline). Identifiers of terminologies, source rules and enrichment categories only; no disease, phenotype or drug list. Its sha256 is recorded in every run header.",
-  "version": "motif-policy-4",
+  "version": "motif-policy-6",
   "hds_mapping": {
     "_about": "How an HDS-added SNOMED CT code may be used (semgen.terminology). A record code in these classification chapters states a history, status or external cause: an HDS code that is not one of these semantic tags is not read as that condition.",
     "status_code_prefixes": {"ICD10CM": ["Z", "V", "W", "X", "Y"], "ICD9CM": ["V", "E"]},
@@ -59,6 +59,8 @@
     "drugcentral_source": "DRUG_CENTRAL",
     "open_targets_source": "OPEN_TARGETS",
     "open_targets_approved_phase": 4,
+    "_membership": "An established use that is not an approved-indication assertion admits the medication to a motif that holds the disease, never qualifying it: an Open Targets INDICATION at the approved phase without a label reference, and these relations.",
+    "membership_relations": ["OFF_LABEL_USE"],
     "regulatory_label_reference_patterns": {
       "dailymed_setid": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "ema_epar": "^EMEA/H/C/",
@@ -109,9 +111,26 @@
     }
   },
   "snomed_procedure": {
-    "_about": "R5: SNOMED CT attribute linking a recorded procedure to the disease it is focused on.",
+    "_about": "R5: SNOMED CT attribute linking a recorded procedure to the disease it is focused on. R5b: the procedure's site and morphology equal or subsume the disease's finding site and associated morphology (both needed).",
     "attributes": {
       "363702006": "has_focus"
+    },
+    "site_attributes": ["363704007", "405813007"],
+    "morphology_attributes": ["363700003"],
+    "disease_site": "363698007",
+    "disease_morphology": "116676008"
+  },
+  "snomed_reading": {
+    "_about": "R6b: a recorded Observation's HDS SNOMED CT reading that is the recorded disease's concept, an ancestor of it or a descendant of it, with the reading agreeing with the Observation's own bucket.",
+    "accepted_checks": ["agrees"]
+  },
+  "snomed_finding_condition": {
+    "_about": "R9: SNOMED CT defining attributes between a recorded disease and a recorded symptom / finding Condition (exact concept), besides the inferred is-a hierarchy.",
+    "attributes": {
+      "42752001": "due_to",
+      "47429007": "associated_with",
+      "255234002": "after",
+      "363705008": "has_definitional_manifestation"
     }
   },
   "snomed_measurement": {
@@ -167,7 +186,7 @@
     }
   },
   "enrichment": {
-    "_about": "Stage 5: direct, typed OptimusKG rows from every mapped patient-grounded member (each recorded disease, each recorded medication's drug node, each recorded phenotype), one hop, never expanded further. Every added node is context; no edge links it to the patient. A concept already in the motif is connected, not duplicated.",
+    "_about": "Stage 5 relationship retrieval: direct, typed OptimusKG rows from every patient-grounded member of a motif (each recorded disease, each recorded medication's drug node, each recorded phenotype, any recorded gene), one hop, never expanded. A row is used only when its other end is a concept the patient's record holds: a member of the motif (an edge between members) or a concept recorded outside the motif (an annotation, never a node). Rows to concepts the patient has no record of are counted, never used.",
     "disease_phenotypes": {
       "edge": "DIS-PHE PHENOTYPE_PRESENT",
       "exclude_applicability": [
@@ -178,19 +197,12 @@
     },
     "disease_parents": {
       "edge": "DIS-DIS PARENT (from = parent)",
-      "children": "not used: narrower diseases the patient is not recorded to have"
-    },
-    "disease_indicated_drugs": {
-      "edge": "DRG-DIS INDICATION",
-      "rule": "indication_relation (approved indications only); contraindication, off-label and trial-phase rows not used"
+      "children": "not used"
     },
     "disease_genes": {
       "edge": "DIS-GEN ASSOCIATED_WITH",
       "corroborating_source": "DISGENET",
-      "why": "Open Targets alone associates a median of ~900 genes with each common anchor disease of the MIMIC demo; rows a second independent source (DisGeNET) asserts as well are used, the others counted"
-    },
-    "disease_exposures": {
-      "edge": "EXP-DIS LINKED_TO (CTD)"
+      "why": "read only when a gene is itself patient-grounded (the HDS build records none)"
     },
     "drug_targets": {
       "edge": "DRG-GEN (every relation)",
@@ -201,17 +213,10 @@
       "TRANSPORTER",
       "CARRIER"
     ],
+    "attribute_membership_relations": ["INDICATION", "OFF_LABEL_USE"],
     "active_phenotype_applicability": [
       "applicable",
       "source_mapped"
-    ],
-    "unrecorded_endpoint_reference": {
-      "_about": "Rows that touch no concept of the record are listed as reference context (not in the graph) when they are weak or negative: investigational indications and contraindications. Every row that touches a recorded member is an edge, whatever its class.",
-      "investigational_indication": "investigational_use_only",
-      "contraindication": "contraindication_to_a_concept_not_in_the_record"
-    },
-    "shared_genes": {
-      "_about": "A gene is placed in the graph only when it is associated (corroborated by a second source) with at least one recorded disease of the motif and is also a pharmacodynamic target of a recorded medication or a gene of a recorded phenotype: G(d) intersect (G(m) union G(p))."
-    }
+    ]
   }
 }

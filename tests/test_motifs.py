@@ -1,5 +1,5 @@
 """The pipeline end to end on the synthetic world (tests/support/motif_data.py): identification, candidate
-qualification, knowledge-enriched construction and attribute removal."""
+qualification, patient-constrained construction and attribute removal."""
 import json
 
 import pytest
@@ -146,15 +146,15 @@ def test_snomed_disease_disease_and_procedure(run):
 
 
 def test_provenance_kinds_and_connectivity(run):
-    m = motifs(run)["KG:MONDO_T1DM"]
-    prov = {mm.role: mm.prov for mm in m.members}
+    m = motifs(run)["KG:MONDO_T2DM"]
+    prov = {mm.role: mm.prov for mm in motifs(run)["KG:MONDO_T1DM"].members}
     assert prov["patient"] == prov["diagnosis"] == prov["observation"] == "asserted"
     assert prov["bucket"] == "derived" and prov["disease_concept"] == "context"
     pheno = next(mm for mm in m.members if mm.kind == "measurement_phenotype")
     assert pheno.prov == "derived"                                         # the HPO reading is not a patient assertion
-    rel_edges = [e for e in m.edges if e.rel == "PHENOTYPE_PRESENT"]
+    rel_edges = [e for e in motifs(run)["KG:MONDO_T1DM"].edges if e.rel == "PHENOTYPE_PRESENT"]
     assert rel_edges and all(e.prov == "context" and e.relation_ids for e in rel_edges)
-    kg_edges = [e for e in m.edges if e.rel.startswith("kg:")]   # enrichment: context, no supporting relation record
+    kg_edges = [e for e in m.edges if e.rel.startswith("kg:")]   # knowledge between members: no relation record
     assert kg_edges and all(e.prov == "context" and not e.relation_ids for e in kg_edges)
     assert m.claim == "research_candidate"
 
@@ -163,9 +163,10 @@ def test_retention(world):
     run0 = run_construct(sources(world))
     t1 = motifs(run0)["KG:MONDO_T1DM"]
     pheno = next(mm for mm in t1.members if mm.kind == "measurement_phenotype")
-    assert pheno.attribute_retained is None and pheno.retention_reason == "redundancy_review_candidate_very_frequent"
+    assert pheno.attribute_retained is True and pheno.retention_reason == "unique_patient_information"
+    assert pheno.information["status"] == "stated"           # the frequency informs review, it decides nothing
     med = next(mm for mm in motifs(run0)["KG:MONDO_T2DM"].members if mm.kind == "medication")
-    assert med.attribute_retained is True and med.retention_reason == "no_removal_policy_for_kind"
+    assert med.attribute_retained is True and med.retention_reason == "unique_patient_information"
     reviews = load_reviews([{"motif_id": t1.motif_id, "attribute_id": pheno.attribute_id, "attribute_retained": False,
                              "review_id": "R1", "reason": "reviewed redundant"}])
     reviewed = motifs(run_construct(sources(world), reviews=reviews))["KG:MONDO_T1DM"]
@@ -229,111 +230,116 @@ def test_rejected_and_unresolved_records_are_kept_with_reasons(run):
     assert rejected and all(r.reason for r in rejected)       # the negated fever row, the combination-label mismatch
 
 
-# --- knowledge-enriched construction ------------------------------------------------------------------------------
-def ctx_members(m):
-    return {mm.concept: mm for mm in m.members if mm.role == "context_concept"}
+# --- patient-constrained construction: the record gives the nodes, knowledge the edges ----------------------------
+UNRECORDED = {"MONDO_OTHER", "MONDO_DM", "MONDO_ANAEMIA_B", "CHEMBL_Z", "HP_ABN", "EXP_1", "GENE_A", "GENE_B", "GENE_C",
+              "GENE_E", "GENE_P", "GENE_U"}     # fixture KG concepts the patients have no record of
 
 
-def ref(m, category):
-    return {x["kg_id"]: x["reason"] for x in m.reference_context.get(category, [])}
+def outside(m, category=None):
+    return [x for x in m.relationships_to_recorded_concepts if category is None or x["category"] == category]
 
 
-def seeds_of(mm):
-    return {e["seed_type"] for e in mm.context["kg_edges"]}
+def test_recorded_disease_and_recorded_phenotype_receive_their_knowledge_relationship(run):
+    m = motifs(run)["KG:MONDO_T1DM"]          # hyperglycaemia is recorded and is a member: the DIS-PHE row joins them
+    members = {mm.member_id: mm for mm in m.members}
+    e = next(e for e in m.edges if any(k["category"] == "disease_phenotypes" for k in e.kg_edges))
+    assert {members[e.source].role, members[e.target].role} == {"disease_concept", "attribute"}
+    row = next(k for k in e.kg_edges if k["category"] == "disease_phenotypes")
+    assert (row["from"], row["to"], row["basis"]) == ("MONDO_T1DM", "HP_HYPERGLY", "member")
+    assert row["applicability"] in ("applicable", "source_mapped") and row["frequency"] == ["HP:0040281"]
+    assert row["sources"] and row["row"] is not None and row["temporal"]["relation"] in ("same_stay", "different_stays",
+                                                                                      "unknown")
+    assert e.relation_ids     # the qualifying relation it joins keeps its records; the row adds evidence, never qualifies
 
 
-def classes_of(mm):
-    return {e["class"] for e in mm.context["kg_edges"]}
+def test_a_recorded_phenotype_alone_never_introduces_an_unrecorded_disease(run):
+    for m in motifs(run).values():            # hyperglycaemia is associated with MONDO_OTHER, which nobody has
+        assert not any(mm.concept == "MONDO_OTHER" for mm in m.members)
+        assert not any(x["other"]["kg_id"] == "MONDO_OTHER" for x in outside(m))
+        assert all(d["key"] in {mm.disease_key for mm in m.members if mm.role == "disease_concept"} for d in m.diseases)
+    t1 = motifs(run)["KG:MONDO_T1DM"]
+    assert t1.enrichment["not_recorded"]["phenotype_diseases"] == 1          # counted, never listed
+    assert not any(c.disease_key == "KG:MONDO_OTHER" for p in run.patients for c in p.candidates)   # no inferred diagnosis
 
 
-def test_enrichment_has_a_seed_of_every_eligible_member_kind(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    assert m.enrichment["seeds"] == {"disease": 1, "medication": 4, "phenotype": 1}
-    assert m.enrichment["status"] == "enriched"
-    kinds = {e["seed_type"] for e in m.edges for e in e.kg_edges} | {e["seed_type"] for mm in m.members
-                                                                       for e in (mm.context.get("kg_edges") or [])}
-    assert kinds == {"disease", "medication", "phenotype"}
+def test_unrecorded_diseases_drugs_phenotypes_genes_and_exposures_never_enter_a_motif(run):
+    for m in (m for p in run.patients for m in p.motifs):
+        assert not {mm.concept for mm in m.members} & UNRECORDED
+        ends = {k[e] for x in m.edges for k in x.kg_edges for e in ("from", "to")}
+        assert not ends & UNRECORDED                      # every knowledge row joins two recorded concepts
+        assert {mm.role for mm in m.members} <= {"patient", "diagnosis", "disease_concept", "attribute", "observation",
+                                                 "bucket", "context_measurement"}
+        assert not any(x["other"]["kg_id"] in UNRECORDED for x in outside(m))
+        assert set(m.reference_context) <= {"exploratory_mappings"}       # no hidden collection of external nodes
+    assert run.report["unrecorded_kg_nodes_in_motifs"] == 0 and run.report["knowledge_rows_not_recorded"] > 0
 
 
-def test_disease_enrichment_phenotypes_parents_exposures_and_shared_genes(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    ctx = ctx_members(m)
-    assert ctx["MONDO_DM"].context["categories"] == ["disease_parents"]
-    assert "MONDO_T2DM_CHILD" not in ctx
-    assert "EXP_1" not in ctx and ref(m, "disease_exposures") == {"EXP_1": "exposure_without_specific_patient_evidence"}
-    assert "HP_ABN" in ctx and "HP_FEVER" in ctx and ctx["HP_FEVER"].context["categories"] == ["drug_phenotypes"]
-    assert ref(m, "disease_phenotypes") == {"HP_OTHER": "annotation_not_applicable_to_this_disease"}
+def test_a_recorded_gene_takes_part_in_its_relationships(world, monkeypatch):
+    import semgen.construction as construction
+    real = construction.enrich
+
+    def with_a_recorded_gene(members, member, edge, edges, dm, *rest):
+        if any(m.get("disease_key") == "KG:MONDO_T2DM" for m in members.values()):
+            p = members["patient"]["member_id"]
+            g = member("attr|gene|GENE_A", role="attribute", kind="gene", prov="asserted", concept="GENE_A",
+                       label="GENE_A", source_fact_ids=("Observation/gene-test",))
+            edge(p, g, "has_genetic_finding", "asserted")
+        return real(members, member, edge, edges, dm, *rest)
+    monkeypatch.setattr(construction, "enrich", with_a_recorded_gene)
+    m = motifs(run_construct(sources(world)))["KG:MONDO_T2DM"]
+    gene = next(mm for mm in m.members if mm.concept == "GENE_A")
+    rows = [k for e in m.edges if gene.member_id in (e.source, e.target) for k in e.kg_edges]
+    assert {(k["category"], k["basis"]) for k in rows} == {("disease_genes", "member"), ("drug_targets", "member")}
+    assert not any(mm.concept in ("GENE_U", "GENE_P", "GENE_C") for mm in m.members)   # unrecorded genes: never
+    assert m.enrichment["seeds"]["gene"] == 1 and m.enrichment["not_recorded"]["disease_genes"] >= 1
 
 
-def test_shared_genes_are_the_intersection_of_disease_genes_with_drug_or_phenotype_genes(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    ctx = ctx_members(m)
-    assert set(ctx["GENE_A"].context["categories"]) == {"disease_genes", "drug_targets"}      # disease ∩ drug target
-    assert set(ctx["GENE_P"].context["categories"]) == {"disease_genes", "phenotype_genes"}   # disease ∩ phenotype gene
-    assert "GENE_B" not in ctx and m.enrichment["rows_not_used"]["disease_genes"] == 1        # Open Targets alone
-    assert ref(m, "disease_genes")["GENE_U"] == "no_shared_clinical_evidence"
-    assert ref(m, "drug_targets") == {"GENE_C": "no_shared_clinical_evidence", "GENE_E": "pharmacokinetic_relation"}
-    assert m.enrichment["shared_genes"] == 2
-    # the gene is connected to every seed that gives it: the disease, the drug and the phenotype
-    assert {e["seed_type"] for e in ctx["GENE_A"].context["kg_edges"]} == {"disease", "medication"}
-    assert {e["seed_type"] for e in ctx["GENE_P"].context["kg_edges"]} == {"disease", "phenotype"}
-    t1 = ctx_members(motifs(run)["KG:MONDO_T1DM"])
-    assert not any(c.startswith("GENE_") for c in t1)       # T1DM has no disease gene: no gene is shared
+def test_an_unmapped_recorded_disease_keeps_its_motif_and_facts(run):
+    ckd = next(m for k, m in motifs(run).items() if D.C_CKD in k)      # no KG node: no knowledge, nothing lost
+    assert ckd.enrichment["status"] == "no_kg_concept" and not ckd.relationships_to_recorded_concepts
+    assert set(ckd.diagnosis_fact_ids) <= {f for mm in ckd.members for f in mm.source_fact_ids}
 
 
-def test_a_medication_finds_another_recorded_disease_and_an_unrecorded_one(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    ctx = ctx_members(m)
-    t1 = ctx["MONDO_T1DM"]                                       # recorded for the patient, with a motif of its own
-    assert t1.context["recorded_for_patient"] == ["MONDO_T1DM"] and "drug_diseases" in t1.context["categories"]
-    med_rows = [e for e in t1.context["kg_edges"] if e["seed_type"] == "medication"]
-    assert med_rows and med_rows[0]["class"] == "investigational_indication"      # not an approved indication
-    other = ctx["MONDO_OTHER"]                                   # an alternative indication not in the record
-    assert other.context["recorded_for_patient"] == [] and other.prov == "context"
-    assert {e["class"] for e in other.context["kg_edges"] if e["seed_type"] == "medication"} == {"approved_indication"}
-    assert other.member_id not in {e.target for e in m.edges if e.rel == "has_diagnosis"}   # never a patient finding
+def test_missing_knowledge_loses_no_patient_information(world, monkeypatch):
+    from semgen.knowledge import KnowledgeUnavailable, OptimusKG
+
+    a = run_construct(sources(world))
+
+    def unavailable(self):
+        raise KnowledgeUnavailable("disabled in test")
+    monkeypatch.setattr(OptimusKG, "context_available", unavailable)
+    b = run_construct(sources(world))
+    nodes = lambda r: {(m.patient_id, m.disease_key): sorted((x.member_id, x.source_fact_ids) for x in m.members)  # noqa: E731
+                       for p in r.patients for m in p.motifs}
+    assert nodes(a) == nodes(b)                        # the same members and facts with or without knowledge
+    assert [c.status for p in a.patients for c in p.candidates] == [c.status for p in b.patients for c in p.candidates]
+    assert all(m.enrichment["status"].startswith("unavailable") for p in b.patients for m in p.motifs)
+    kept = lambda r: {(m.motif_id, x.member_id, x.attribute_retained) for p in r.patients for m in p.motifs  # noqa: E731
+                      for x in m.members}
+    assert kept(a) == kept(b)                          # missing knowledge never removes a recorded attribute
 
 
-def test_enrichment_is_conditioned_on_the_patients_record(run):
-    ms = motifs(run)
-    t2, t1 = ms["KG:MONDO_T2DM"], ms["KG:MONDO_T1DM"]
-    ctx2, ctx1 = ctx_members(t2), ctx_members(t1)
-    # a disease several clinical members reach is active; one reached by a single phenotype only is reference
-    assert ctx2["MONDO_OTHER"].context["connected_members"] >= 2 and "shared_by_members" in ctx2["MONDO_OTHER"].context["basis"]
-    assert "MONDO_OTHER" not in ctx1 and ref(t1, "phenotype_diseases") == {"MONDO_OTHER": "phenotype_association_not_shared"}
-    # a concept recorded elsewhere is active first, whatever its class
-    assert ctx2["MONDO_T1DM"].context["basis"] == ["recorded_elsewhere"]
-    assert set(t2.enrichment["basis"]) >= {"member", "recorded_elsewhere", "shared_by_members", "member_interaction", "shared_gene"}
-    # nothing retrieved is lost: what is not active is listed with its reason and class
-    assert all(x["reason"] and x["kg_id"] for rows in t1.reference_context.values() for x in rows)
-
-
-def test_relationships_with_recorded_concepts_keep_their_timing(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    t1 = ctx_members(m)["MONDO_T1DM"]
-    assert all(e["temporal"]["relation"] in ("same_stay", "different_stays", "unknown") for e in t1.context["kg_edges"]
-               if e["seed_type"] in ("medication", "phenotype", "disease"))
-
-
-def test_a_phenotype_reaches_a_recorded_disease_through_the_same_umls_concept_without_creating_a_diagnosis(run):
+def test_a_recorded_disease_outside_the_motif_is_an_annotation_not_a_node_or_a_diagnosis(run):
     for key in ("KG:MONDO_T2DM", "KG:MONDO_T1DM"):
         m = motifs(run)[key]
-        node = ctx_members(m)["MONDO_ANAEMIA_A"]           # the record has anaemia in CKD under no single KG node
-        assert node.context["basis"] == ["recorded_elsewhere"] and node.context["recorded_for_patient"]
-        assert any(e["seed_type"] == "phenotype" and e["class"] == "phenotype_present" for e in node.context["kg_edges"])
-        assert "MONDO_ANAEMIA_B" not in ctx_members(m)      # its annotation is negated
-        # external knowledge: never a diagnosis, never a disease of the motif, never a grouping
-        assert [d["key"] for d in m.diseases] == [key]
-        assert not any(mm.role in ("diagnosis", "disease_concept") and "naemia" in mm.label for mm in m.members)
+        rel = [x for x in outside(m, "phenotype_diseases") if x["other"]["kg_id"] == "MONDO_ANAEMIA_A"]
+        assert rel and rel[0]["other"]["recorded_as"] and rel[0]["class"] == "phenotype_present"
+        assert rel[0]["member"] in {mm.member_id for mm in m.members if mm.role == "attribute"}
+        assert [d["key"] for d in m.diseases] == [key]                      # identities and grouping unchanged
+        assert not any("naemia" in (mm.label or "") for mm in m.members)
+        assert not any(x["other"]["kg_id"] == "MONDO_ANAEMIA_B" for x in outside(m))   # its annotation is negated
+    t2 = motifs(run)["KG:MONDO_T2DM"]
+    t1_rows = [x for x in outside(t2) if x["other"]["kg_id"] == "MONDO_T1DM"]
+    assert t1_rows and all(x["other"]["held_by_motifs"] == [motifs(run)["KG:MONDO_T1DM"].motif_id] for x in t1_rows)
+    assert {x["class"] for x in t1_rows if x["category"] == "drug_diseases"} == {"investigational_indication"}
 
 
-def test_a_phenotype_finds_more_diseases(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    ctx = ctx_members(m)
-    for disease in ("MONDO_T1DM", "MONDO_OTHER"):
-        assert "phenotype_diseases" in ctx[disease].context["categories"]
-        assert any(e["seed_type"] == "phenotype" and e["class"] == "phenotype_present"
-                   for e in ctx[disease].context["kg_edges"])
+def test_relationships_keep_their_timing_across_stays(run):
+    for m in motifs(run).values():
+        rows = [k for e in m.edges for k in e.kg_edges] + list(outside(m))
+        assert all(r["temporal"]["relation"] in ("same_stay", "different_stays", "unknown") for r in rows)
+    t1 = [x for x in outside(motifs(run)["KG:MONDO_T2DM"]) if x["other"]["kg_id"] == "MONDO_T1DM"]
+    assert {x["temporal"]["relation"] for x in t1} <= {"same_stay", "different_stays"}
 
 
 def interaction_rows(m):
@@ -353,32 +359,28 @@ def test_interaction_between_two_members_is_kept_with_what_the_record_says_about
     assert all(e.prov == "context" and not e.relation_ids for e, _ in rows)      # knowledge, never an observed event
 
 
-def test_a_recorded_drug_outside_the_motif_is_active_only_when_its_recorded_exposure_overlaps(run):
+def test_a_recorded_drug_outside_the_motif_is_related_only_when_its_recorded_exposure_overlaps(run):
     t1 = motifs(run)["KG:MONDO_T1DM"]
-    met = ctx_members(t1)["CHEMBL_MET"]                     # recorded elsewhere; overlaps drug A of the combination
-    rows = [k for k in met.context["kg_edges"] if k["class"] == "interaction"]
-    assert [k["basis"] for k in rows] == ["recorded_interaction_overlapping_exposure"]
-    assert rows[0]["exposure"]["overlap"] == "overlap"
-    # the pair with drug B is two points in one admission: overlap not established, so reference (evidence kept)
-    reasons = {x["reason"]: x for x in t1.reference_context["drug_interactions"]}
-    assert reasons["exposure_overlap_not_established"]["exposure"]["overlap"] == "unknown"
-    assert reasons["exposure_overlap_not_established"]["detail"] and reasons["exposure_overlap_not_established"]["sources"] is not None
+    rows = [x for x in outside(t1, "drug_interactions")]
+    assert [(x["other"]["kg_id"], x["exposure"]["overlap"]) for x in rows] == [("CHEMBL_MET", "overlap")]
+    assert t1.enrichment["interactions_without_established_overlap"] == 1     # drug B: two points, one admission
+    assert not any(mm.concept == "CHEMBL_MET" for mm in t1.members)
 
 
-def test_a_drug_the_patient_has_no_record_of_is_reference_knowledge_only(run):
+def test_a_drug_the_patient_has_no_record_of_is_counted_only(run):
     m = motifs(run)["KG:MONDO_T2DM"]
-    assert not any(c.startswith("CHEMBL_Z") for c in ctx_members(m))
-    counted = [x for x in m.reference_context["drug_interactions"] if x["reason"] == "interaction_partner_not_recorded"]
-    assert counted and counted[0]["count"] >= 1
+    assert not any((mm.concept or "").startswith("CHEMBL_Z") for mm in m.members)
+    assert not any(x["other"]["kg_id"] == "CHEMBL_Z" for x in outside(m))
+    assert m.enrichment["not_recorded"]["drug_interactions"] >= 1
 
 
-def test_context_is_deduplicated_and_recorded_concepts_are_not_duplicated(run):
+def test_knowledge_rows_are_deduplicated_onto_existing_relations(run):
     for m in (m for p in run.patients for m in p.motifs):
-        concepts = [(mm.kind, mm.concept) for mm in m.members if mm.role == "context_concept"]
-        assert len(concepts) == len(set(concepts))
         assert len({mm.member_id for mm in m.members}) == len(m.members)
+        rows = [(e.source, e.target, k.get("label"), k.get("row"), k.get("from"), k.get("to")) for e in m.edges
+                for k in e.kg_edges]
+        assert len(rows) == len(set(rows))
     m = motifs(run)["KG:MONDO_T2DM"]
-    assert "CHEMBL_MET" not in ctx_members(m)                    # the recorded drug is the grounded member itself
     support = next(e for e in m.edges if e.rel == "INDICATION" and e.relation_ids)
     assert any(k["class"] == "approved_indication" for k in support.kg_edges)   # its row is added to the evidence
 
@@ -400,59 +402,85 @@ def test_a_multi_disease_motif_holds_the_dependency_with_its_relation_records(ru
     assert {x.relation_id for p in run.patients for x in p.relations} >= set(dep["relation_ids"])
 
 
-def test_enriched_concepts_absent_from_the_record_are_never_patient_assertions(run):
-    m = motifs(run)["KG:MONDO_T2DM"]
-    patient = next(mm.member_id for mm in m.members if mm.role == "patient")
-    ctx = {mm.member_id for mm in m.members if mm.role == "context_concept"}
-    assert ctx
-    for e in m.edges:
-        if e.source in ctx or e.target in ctx:
-            assert e.prov == "context" and patient not in (e.source, e.target)
-    assert not any(mm.role == "attribute" and mm.member_id in ctx for mm in m.members)
+def test_an_hpo_path_is_relation_provenance_never_a_node(run):
+    t2 = motifs(run)["KG:MONDO_T2DM"]
+    r = next(r for r in rels(run, "KG:MONDO_T2DM") if r.match.startswith("hpo_descendant") and r.qualifies)
+    assert "HP_ABN" in r.match and not any(mm.concept == "HP_ABN" for mm in t2.members)
+    e = next(e for e in t2.edges if r.relation_id in e.relation_ids)
+    kinds = {mm.member_id: mm.role for mm in t2.members}
+    assert {kinds[e.source], kinds[e.target]} == {"disease_concept", "attribute"}
 
 
-def test_enrichment_does_not_change_qualification(world, monkeypatch):
-    from semgen.knowledge import KnowledgeUnavailable, OptimusKG
-
-    a = run_construct(sources(world))
-
-    def unavailable(self):
-        raise KnowledgeUnavailable("disabled in test")
-    monkeypatch.setattr(OptimusKG, "context_available", unavailable)
-    b = run_construct(sources(world))
-    core = lambda r: {(m.patient_id, m.disease_key): sorted(x.member_id for x in m.members  # noqa: E731
-                                                         if x.role != "context_concept") for p in r.patients
-                      for m in p.motifs}
-    assert core(a) == core(b)
-    assert [c.status for p in a.patients for c in p.candidates] == [c.status for p in b.patients for c in p.candidates]
-    assert all(m.enrichment["status"].startswith("unavailable") for p in b.patients for m in p.motifs)
-
-
-def test_motif_size_before_and_after_enrichment_reported_separately(run):
+def test_report_counts_knowledge_rows_and_sizes(run):
     r = run.report
-    assert r["context_concepts"] > 0 and r["motif_size_enriched_members"]["mean"] > r["motif_size_core_members"]["mean"]
+    assert r["knowledge_rows_between_members"] == sum(r["knowledge_rows_between_members_by_category"].values()) > 0
+    assert r["relationships_to_recorded_concepts"] == sum(
+        r["relationships_to_recorded_concepts_by_category"].values()) > 0
     assert r["grounded_attributes"] == sum(r["grounded_attributes_by_kind"].values())
 
 
+def test_every_relationship_outside_the_motif_says_why_its_concept_is_not_a_member(run):
+    entries = [x for p in run.patients for m in p.motifs for x in outside(m)]
+    assert entries and all(x["membership"]["category"] in ("contextual", "other_pattern", "inapplicable_or_unresolved")
+                           and x["membership"]["reason"] for x in entries)
+    for x in entries:
+        if x["other"]["entity_type"] == "disease":     # diseases are never merged through a shared member
+            assert x["membership"]["category"] in ("other_pattern", "inapplicable_or_unresolved")
+    by = run.report["relationships_to_recorded_concepts_by_membership"]
+    assert sum(by.values()) == run.report["relationships_to_recorded_concepts"]
+
+
+def test_every_qualifying_relation_has_its_attribute_in_the_motif_and_no_member_lacks_one(run):
+    for p in run.patients:
+        for m in p.motifs:
+            keys = {d["key"] for d in m.diseases}
+            held = {f for mm in m.members if mm.role == "attribute" for f in mm.source_fact_ids}
+            for r in p.relations:
+                if r.disease_key in keys and r.membership and r.attribute_kind != "disease":
+                    assert set(r.attribute_fact_ids) <= held
+            ids = {mm.member_id for mm in m.members}
+            for mm in m.members:
+                if mm.role != "attribute":
+                    continue
+                if mm.membership_basis == "related_to_member":   # one hop from a member, supports no disease
+                    assert not mm.supporting and not mm.diseases and mm.related_members
+                    assert {x for x, _ in mm.related_members} <= ids and mm.kind != "condition"
+                else:      # a relation to a disease of this motif only; supporting holds qualifying ids only
+                    assert (mm.supporting or mm.related) and set(mm.diseases) <= keys
+                    assert bool(mm.supporting) == (mm.membership_basis == "qualifying_relation")
+
+
+def test_a_qualifying_relation_left_out_of_its_motif_is_a_construction_error(run):
+    from semgen.construction import ConstructionError, _check_qualifying_endpoints
+    p = next(p for p in run.patients if p.motifs)
+    m = p.motifs[0]
+    r = next(r for r in p.relations if r.qualifies and r.attribute_kind != "disease" and r.disease_key == m.disease_key)
+    from semgen.grouping import Plan
+    plan = Plan(m.disease_key, (), ())
+    _check_qualifying_endpoints(plan, {m.disease_key: [r]}, list(m.members), m.motif_id)
+    with pytest.raises(ConstructionError):
+        _check_qualifying_endpoints(plan, {m.disease_key: [r]},
+                                    [x for x in m.members if not set(x.source_fact_ids) & set(r.attribute_fact_ids)],
+                                    m.motif_id)
+
+
 # --- attribute removal --------------------------------------------------------------------------------------------
-def test_external_concepts_absent_from_the_record_are_never_removed_for_that(run):
+def test_full_and_reduced_motifs_hold_no_unrecorded_node(run):
+    from semgen.export import reduced_motif
     for m in (m for p in run.patients for m in p.motifs):
-        for mm in m.members:
-            if mm.role == "context_concept" and mm.attribute_retained is False:
-                assert mm.merged_into and mm.retention_reason in (
-                    "represented_by_patient_grounded_member", "broader_than_retained_concept"), mm.retention_reason
-    m = motifs(run)["KG:MONDO_T2DM"]
-    ctx = ctx_members(m)
-    for c in ("MONDO_OTHER", "GENE_A"):      # not in the record, linking several members: kept
-        assert ctx[c].attribute_retained is not False and ctx[c].member_id in m.reduced_member_ids
-    assert ctx["MONDO_DM"].attribute_retained is True
+        red = reduced_motif(m)
+        for x in [*m.members, *(type(m.members[0]).model_validate({k: v for k, v in y.items()
+                                                                    if k != "transferred_evidence"})
+                                for y in red["members"])]:
+            assert x.role == "patient" or x.role == "disease_concept" or x.source_fact_ids
+        assert red["relationships_to_recorded_concepts"] == list(m.relationships_to_recorded_concepts)
 
 
 def test_every_attribute_decision_has_a_reason_and_the_full_motif_is_kept(run):
     for m in (m for p in run.patients for m in p.motifs):
         for mm in m.members:
             assert mm.retention_reason
-            if mm.role not in ("attribute", "context_concept"):
+            if mm.role != "attribute":
                 assert mm.attribute_retained is None and mm.retention_reason == "not_an_attribute"
         removed = {mm.member_id for mm in m.members if mm.attribute_retained is False}
         assert not removed & set(m.reduced_member_ids)
@@ -516,7 +544,7 @@ def test_report_denominators(run):
     assert r["medication_ingredient_sets_distinct"] <= r["medication_ingredient_set_members"]
     assert r["medication_ingredient_set_members"] <= r["medication_product_representations"] <= r["medication_events"]
     assert sum(r["motifs_by_support_breadth"].values()) == r["motifs"]
-    assert sum(r["context_category_memberships"].values()) >= r["context_concepts"]
+    assert r["unrecorded_kg_nodes_in_motifs"] == 0
     assert r["reduced_projections_losing_source_facts"] == 0 and r["removed_without_a_stand_in"] == 0
 
 

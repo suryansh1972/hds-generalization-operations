@@ -4,10 +4,13 @@ Units are never mixed: ``patients``; ``candidates`` (patient x recorded disease 
 candidates, each constructed); ``diagnosis_facts`` (Condition resources); ``grounded_attributes`` (patient-grounded
 attribute members, counted once per motif); ``grounded_unique_concepts`` (distinct across all motifs); medication:
 ``..._members`` (ingredient set x motif), ``..._ingredient_sets_distinct`` (across all motifs),
-``..._product_representations`` (distinct record products under those members) and ``..._events``; context:
-``context_concepts`` (node x motif, counted once however many categories it is in), ``context_category_memberships``
-(node x motif x category, so its sum exceeds the node count by the overlaps), ``context_reference_rows`` (listed,
-not in the graph); ``relation_records``; ``observations`` (numeric Observations bucketed or not).
+``..._product_representations`` (distinct record products under those members) and ``..._events``; knowledge:
+``knowledge_rows_between_members`` (OptimusKG rows on edges between two members of a motif, counted per motif),
+``relationships_to_recorded_concepts`` (rows from a member to a concept recorded outside its motif),
+``knowledge_rows_not_recorded`` (rows whose far end the patient has no record of: counted, never used);
+``unrecorded_kg_nodes_in_motifs`` (members that are neither the patient, a recorded or derived fact, nor the concept
+of a recorded diagnosis: 0 by construction); ``relation_records``; ``observations`` (numeric Observations bucketed or
+not).
 """
 from __future__ import annotations
 
@@ -29,80 +32,64 @@ def _dist(xs: list[int]) -> dict:
             if xs else {"n": 0})
 
 
-def _endpoint(member, ends: dict) -> str:
-    """Where the far end of a knowledge row is: a member of the motif the record grounds, a concept recorded for the
-    patient elsewhere, or a concept not in the record."""
-    m = ends[member]
-    if m.role != "context_concept":
-        return "grounded_member"
-    return "recorded_elsewhere" if m.context.get("recorded_for_patient") else "not_recorded"
+GROUNDED_ROLES = ("patient", "diagnosis", "disease_concept", "attribute", "observation", "bucket",
+                  "context_measurement")
 
 
-def _enrichment(motifs: list) -> dict:
-    """Every knowledge row of every motif once (rows live on edges): by seed type, category, class, and where the far
-    end lies; plus the sizes of the new context."""
+def _unrecorded(m) -> bool:
+    """A member that is not patient-grounded: not the patient, not a recorded or derived fact (no source fact), not the
+    concept of a recorded diagnosis."""
+    if m.role not in GROUNDED_ROLES:
+        return True
+    return m.role not in ("patient", "disease_concept") and not m.source_fact_ids
+
+
+def _relationships(motifs: list) -> dict:
+    """Every knowledge row of every motif once: rows between members (on edges), rows to concepts recorded outside
+    the motif (annotations), and the rows not used because their far end is not in the record (counted)."""
     by_seed: Counter[str] = Counter()
     by_cat: Counter[str] = Counter()
     by_class: Counter[str] = Counter()
-    cat_seed: Counter[str] = Counter()
-    split: dict[str, Counter[str]] = {c: Counter() for c in ("drug_diseases", "phenotype_diseases", "disease_phenotypes",
-                                                             "drug_interactions", "drug_phenotypes", "disease_drugs")}
+    inter: Counter[str] = Counter()
     for mo in motifs:
-        ends = {m.member_id: m for m in mo.members}
         for e in mo.edges:
             for row in e.kg_edges:
                 by_seed[row["seed_type"]] += 1
                 by_cat[row["category"]] += 1
                 by_class[row["class"]] += 1
-                cat_seed[f"{row['seed_type']}:{row['category']}"] += 1
-                if row["category"] in split:
-                    far = e.target if e.source == row.get("seed") else e.source     # the end that is not the seed
-                    split[row["category"]][f"{row['class']}: {_endpoint(far, ends)}"] += 1
-    nodes = [m for mo in motifs for m in mo.members if m.role == "context_concept"]
-    inter: Counter[str] = Counter()
-    inter_basis: Counter[str] = Counter()
-    for mo in motifs:
-        for e in mo.edges:
-            for row in e.kg_edges:
                 if row["class"] == "interaction":
-                    state = (row.get("exposure") or {}).get("overlap") or "not_assessed"
-                    inter[state] += 1
-                    inter_basis[f"{row.get('basis')}: {state}"] += 1
-    pd_reasons = Counter(x["reason"] for mo in motifs for x in mo.reference_context.get("phenotype_diseases", ()))
+                    inter[f"{row.get('basis')}: {(row.get('exposure') or {}).get('overlap') or 'not_assessed'}"] += 1
+    outside = [x for mo in motifs for x in mo.relationships_to_recorded_concepts]
+    for x in outside:
+        if x["class"] == "interaction":
+            inter[f"{x['basis']}: {x['exposure']['overlap']}"] += 1
+
+    def total(key: str) -> dict:
+        return dict(sorted(sum((Counter(mo.enrichment.get(key, {})) for mo in motifs), Counter()).items()))
     return {
-        "active_interaction_rows": sum(inter.values()),
-        "active_interaction_rows_by_exposure": dict(sorted(inter.items())),
-        "active_interaction_rows_by_basis_and_exposure": dict(sorted(inter_basis.items())),
-        "interaction_reference_rows_by_reason": dict(sorted(Counter(
-            x["reason"] for mo in motifs for x in mo.reference_context.get("drug_interactions", ())).items())),
-        "active_phenotype_disease_rows": by_cat.get("phenotype_diseases", 0),
-        "phenotype_disease_reference_rows_by_reason": dict(sorted(pd_reasons.items(), key=lambda kv: -kv[1])),
-        "knowledge_rows_by_seed_type": dict(sorted(by_seed.items())),
-        "knowledge_rows_by_category": dict(sorted(by_cat.items())),
-        "knowledge_rows_by_class": dict(sorted(by_class.items())),
-        "knowledge_rows_by_seed_type_and_category": dict(sorted(cat_seed.items())),
-        "alternative_indications_of_recorded_medications": dict(sorted(split["drug_diseases"].items())),
-        "disease_associations_of_recorded_phenotypes": dict(sorted(split["phenotype_diseases"].items())),
-        "disease_phenotype_rows_of_recorded_diseases": dict(sorted(split["disease_phenotypes"].items())),
-        "drug_drug_interaction_rows": dict(sorted(split["drug_interactions"].items())),
-        "drug_phenotype_rows_of_recorded_medications": dict(sorted(split["drug_phenotypes"].items())),
-        "enrichment_rows_by_basis": dict(sorted(sum((Counter(mo.enrichment.get("basis", {})) for mo in motifs),
-                                                    Counter()).items())),
-        "enrichment_rows_involving_other_recorded_concepts": sum(
-            v for mo in motifs for k, v in mo.enrichment.get("basis", {}).items()
-            if k in ("member", "recorded_elsewhere", "recorded_interaction")),
-        "context_concepts_shared_by_two_or_more_members": sum(1 for m in nodes
-                                                              if int(m.context.get("connected_members") or 0) >= 2),
-        "reference_rows_by_reason": dict(sorted(Counter(x["reason"] for mo in motifs
-                                                        for v in mo.reference_context.values() for x in v).items(),
-                                                key=lambda kv: -kv[1])),
-        "context_concepts_by_seed_type": dict(sorted(Counter(
-            s for m in nodes for s in {r["seed_type"] for r in m.context["kg_edges"]}).items())),
-        "context_concepts_recorded_for_the_patient": sum(1 for m in nodes if m.context.get("recorded_for_patient")),
-        "shared_genes_per_motif": _dist([mo.enrichment.get("shared_genes", 0) for mo in motifs]),
-        "shared_genes_total": sum(mo.enrichment.get("shared_genes", 0) for mo in motifs),
-        "existing_members_connected_by_a_knowledge_row": sum(mo.enrichment.get("connected_members", 0) for mo in motifs),
-        "seeds_by_type": dict(sorted(sum((Counter(mo.enrichment.get("seeds", {})) for mo in motifs), Counter()).items())),
+        "knowledge_rows_between_members": sum(by_cat.values()),
+        "knowledge_rows_between_members_by_category": dict(sorted(by_cat.items())),
+        "knowledge_rows_between_members_by_class": dict(sorted(by_class.items())),
+        "knowledge_rows_between_members_by_seed_type": dict(sorted(by_seed.items())),
+        "knowledge_rows_by_basis": total("basis"),
+        "member_pairs_connected_by_knowledge": sum(mo.enrichment.get("connected_member_pairs", 0) for mo in motifs),
+        "relationships_to_recorded_concepts": len(outside),
+        "relationships_to_recorded_concepts_by_category": dict(sorted(Counter(x["category"] for x in outside).items())),
+        "relationships_to_recorded_concepts_by_entity_type": dict(sorted(Counter(
+            x["other"]["entity_type"] for x in outside).items())),
+        "relationships_to_recorded_concepts_by_membership": dict(sorted(Counter(
+            x["membership"]["category"] for x in outside).items())),
+        "motifs_with_relationships_to_recorded_concepts": sum(1 for mo in motifs if mo.relationships_to_recorded_concepts),
+        "knowledge_rows_not_recorded_by_category": total("not_recorded"),
+        "knowledge_rows_not_recorded": sum(total("not_recorded").values()),
+        "knowledge_rows_not_applicable_by_category": total("not_applicable"),
+        "interaction_rows_by_basis_and_exposure": dict(sorted(inter.items())),
+        "interactions_without_established_overlap": sum(mo.enrichment.get("interactions_without_established_overlap", 0)
+                                                        for mo in motifs),
+        "knowledge_seeds_by_type": total("seeds"),
+        "relationship_retrieval_status": dict(sorted(Counter(mo.enrichment.get("status", "none")
+                                                             for mo in motifs).items())),
+        "unrecorded_kg_nodes_in_motifs": sum(1 for mo in motifs for m in mo.members if _unrecorded(m)),
     }
 
 
@@ -252,7 +239,6 @@ def summary(results: Sequence[PatientRun]) -> dict:
     dx = [d for r in results for d in r.diagnoses]
     rels = [x for r in results for x in r.relations]
     grounded = [a for mo in motifs for a in mo.members if a.role == "attribute"]
-    context = [a for mo in motifs for a in mo.members if a.role == "context_concept"]
     meds = [a for a in grounded if a.kind == "medication"]
     occ: Counter[str] = Counter()
     concepts: dict[str, set[str]] = {}
@@ -270,21 +256,6 @@ def summary(results: Sequence[PatientRun]) -> dict:
         base_support += any("base_of_modification" in x.match for x in used)
     shared = Counter((mo.patient_id, a.kind, a.concept) for mo in motifs for a in mo.members if a.role == "attribute")
     kinds_per_motif = [{a.kind for a in mo.members if a.role == "attribute"} for mo in motifs]
-    cat_motifs: Counter[str] = Counter()
-    cat_concepts: Counter[str] = Counter()
-    not_used: Counter[str] = Counter()
-    reference: Counter[str] = Counter()
-    enrich_status: Counter[str] = Counter()
-    for mo in motifs:
-        enrich_status[mo.enrichment.get("status", "none")] += 1
-        for c, n in mo.enrichment.get("categories", {}).items():
-            cat_concepts[c] += n
-            cat_motifs[c] += 1 if n else 0
-        for c, n in mo.enrichment.get("rows_not_used", {}).items():
-            not_used[c] += n
-        for c, n in mo.enrichment.get("reference", {}).items():
-            reference[c] += n
-    core_sizes = [sum(1 for a in mo.members if a.role != "context_concept") for mo in motifs]
     full_sizes = [len(mo.members) for mo in motifs]
     reduced_sizes = [len(mo.reduced_member_ids) for mo in motifs]
     grounded_attr_sizes = [sum(1 for a in mo.members if a.role == "attribute") for mo in motifs]
@@ -306,7 +277,7 @@ def summary(results: Sequence[PatientRun]) -> dict:
                                                        Counter()).items())),
         **_coding_and_derived(results, motifs),
         **_groups(results),
-        **_enrichment(motifs),
+        **_relationships(motifs),
         **_recorded_context(results),
         "candidates": len(cands),
         "candidates_by_status": dict(sorted(Counter(c.status for c in cands).items())),
@@ -337,6 +308,11 @@ def summary(results: Sequence[PatientRun]) -> dict:
         "medication_ingredient_sets_distinct": len({a.concept for a in meds}),
         "medication_product_representations": sum(len(a.products) for a in meds),
         "medication_events": sum(len(a.source_fact_ids) for a in meds),
+        "grounded_attributes_by_membership_basis": dict(sorted(Counter(a.membership_basis for a in grounded).items())),
+        "grounded_attributes_by_kind_and_membership_basis": dict(sorted(Counter(
+            f"{a.kind}: {a.membership_basis}" for a in grounded).items())),
+        "motifs_with_related_to_member_attributes": sum(1 for m in motifs if any(
+            a.membership_basis == "related_to_member" for a in m.members)),
         "motifs_by_support_breadth": dict(sorted(support.items())),
         "motifs_using_base_of_modification_evidence": base_support,
         "grounded_attributes_per_motif": _dist(grounded_attr_sizes),
@@ -345,22 +321,13 @@ def summary(results: Sequence[PatientRun]) -> dict:
         "motifs_with_medication_only_core": sum(1 for k in kinds_per_motif if k == {"medication"}),
         "motifs_with_two_or_more_attribute_kinds": sum(1 for k in kinds_per_motif if len(k) >= 2),
         "grounded_attributes_shared_by_several_motifs_of_a_patient": sum(1 for v in shared.values() if v > 1),
-        # external enrichment (context, never patient findings)
-        "context_concepts": len(context),
-        "context_concepts_by_entity_type": dict(sorted(Counter(a.kind for a in context).items())),
-        "context_category_memberships": dict(sorted(cat_concepts.items())),
-        "context_concepts_in_two_or_more_categories": sum(1 for a in context if len(a.context["categories"]) > 1),
-        "context_reference_rows_by_category": dict(sorted((k, v) for k, v in reference.items())),
-        "motifs_with_context_category": dict(sorted(cat_motifs.items())),
-        "context_rows_not_used_by_category": dict(sorted(not_used.items())),
-        "enrichment_status": dict(sorted(enrich_status.items())),
-        "context_concepts_same_as_grounded_member": sum(1 for a in context if a.context.get("same_concept_as")),
-        "motif_size_core_members": _dist(core_sizes),
-        "motif_size_enriched_members": _dist(full_sizes),
+        "motif_size_members": _dist(full_sizes),
         # relations
         "relation_records": len(rels),
         "relation_records_by_status": dict(sorted(Counter(x.status for x in rels).items())),
         "qualifying_relations_by_type": dict(sorted(Counter(x.relation_type for x in rels if x.qualifies).items())),
+        "membership_only_relations_by_type": dict(sorted(Counter(x.relation_type for x in rels
+                                                                 if x.membership and not x.qualifies).items())),
         "contextual_relations_by_type": dict(sorted(Counter(x.relation_type for x in rels
                                                             if x.status == "contextual").items())),
         "rejected_or_unresolved_by_reason": dict(Counter(f"{x.status}: {x.relation_type}: {x.reason.split(' (')[0]}"
@@ -368,29 +335,22 @@ def summary(results: Sequence[PatientRun]) -> dict:
                                                  .most_common()),
         # attribute removal
         "retention_grounded": dict(sorted(Counter(state[a.attribute_retained] for a in grounded).items())),
-        "retention_context": dict(sorted(Counter(state[a.attribute_retained] for a in context).items())),
-        "retention_reasons": dict(sorted(Counter(a.retention_reason for a in grounded + context).items())),
+        "retention_reasons": dict(sorted(Counter(a.retention_reason for a in grounded).items())),
         "reduced_motif_members": _dist(reduced_sizes),
         "reduced_grounded_attributes_per_motif": _dist(reduced_grounded),
         "reduced_projections_not_qualifying": sum(1 for m in motifs if m.reduced_qualifies is False),
-        "removed_by_reason": dict(sorted(Counter(f"{a.role}: {a.retention_reason}" for a in grounded + context
+        "removed_by_reason": dict(sorted(Counter(f"{a.role}: {a.retention_reason}" for a in grounded
                                                  if a.attribute_retained is False).items())),
         "semantic_redundancy_removals": dict(sorted(Counter(
-            f"{a.role}: {a.retention_reason}" for a in grounded + context
+            f"{a.role}: {a.retention_reason}" for a in grounded
             if a.attribute_retained is False and a.retention_kind == "semantic_redundancy").items())),
-        "contextual_relevance_exclusions": dict(sorted(Counter(
-            a.retention_reason for a in context if a.attribute_retained is False
-            and a.retention_kind == "contextual_relevance").items())),
         "pending_retention_decisions_by_reason": dict(sorted(Counter(
-            a.retention_reason for a in grounded + context if a.attribute_retained is None
-            and a.role in ("attribute", "context_concept")).items())),
-        "contextual_relevance_retained_by_reason": dict(sorted(Counter(
-            a.retention_reason for a in context if a.attribute_retained is True).items())),
-        "removed_without_a_stand_in": sum(1 for a in grounded + context if a.attribute_retained is False
+            a.retention_reason for a in grounded if a.attribute_retained is None).items())),
+        "removed_without_a_stand_in": sum(1 for a in grounded if a.attribute_retained is False
                                           and a.retention_kind == "semantic_redundancy" and a.merged_into is None),
         "reduced_projections_losing_source_facts": losing,
         "reduced_motifs_with_measurement_label": sum(1 for k in reduced_kinds if "measurement_phenotype" in k),
-        "phenotype_information_status": dict(sorted(Counter(a.information["status"] for a in grounded + context
+        "phenotype_information_status": dict(sorted(Counter(a.information["status"] for a in grounded
                                                             if a.information).items())),
         # measurements
         "observations_by_bucket_status": dict(sorted(sum((Counter(r.bucket_status) for r in results),

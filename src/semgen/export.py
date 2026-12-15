@@ -3,9 +3,11 @@
 Files: ``run_header.json`` (versions, policy, sources, input digests), ``patients.jsonl`` (patient graph summary,
 candidate and bucketing counts), ``patient_records.jsonl`` (each patient's original record as stated, before any motif), ``candidates.jsonl`` (every recorded disease candidate with its qualification
 status), ``diagnoses.jsonl`` (one assessment per recorded Condition), ``derived_facts.jsonl`` (every derived statement of the
-coded build with its status and support), ``motifs.jsonl`` (complete knowledge-enriched
-motifs with asserted / derived / context members, supporting relations and retention decisions),
-``reduced_motifs.jsonl`` (the attribute-removal projection of each motif, with its recorded-context references),
+coded build with its status and support), ``motifs.jsonl`` (complete patient-constrained
+motifs: recorded and derived members, the disease concepts, supporting relations, knowledge rows between members,
+relationships to concepts recorded outside the motif, and retention decisions),
+``reduced_motifs.jsonl`` (the attribute-removal projection of each motif, with its recorded-context references and
+relationships to recorded concepts),
 ``encounter_context.jsonl`` (each patient's recorded events by stay and encounter, once each; motifs and patterns refer
 to it), ``context_patterns.jsonl`` (context-only disease patterns and unresolved clinical records), ``relations.jsonl`` (every typed relation
 record with its status), ``mappings.jsonl`` (terminology resolutions), ``references.jsonl`` (unresolvable
@@ -52,12 +54,13 @@ def reduced_motif(m: PatientMotif) -> dict:
             transferred.setdefault(x.merged_into, []).append(
                 {"member_id": x.member_id, "label": x.label, "concept": x.concept, "prov": x.prov,
                  "reason": x.retention_reason, "supporting": list(x.supporting), "codes": list(x.codes),
-                 "source_fact_ids": list(x.source_fact_ids), "kg_edges": list(x.context.get("kg_edges", ())),
+                 "source_fact_ids": list(x.source_fact_ids),
                  "codings": list(x.codings), "longitudinal": list(x.longitudinal)})
     return {"motif_id": m.motif_id, "patient_id": m.patient_id, "disease_key": m.disease_key,
             "disease_label": m.disease_label, "diseases": list(m.diseases), "dependencies": list(m.dependencies),
             "reduced_qualifies": m.reduced_qualifies,
             "recorded_context": m.recorded_context,
+            "relationships_to_recorded_concepts": list(m.relationships_to_recorded_concepts),
             "removed_member_ids": sorted(x.member_id for x in m.members if x.member_id not in keep),
             "members": [{**x.model_dump(mode="json"), "transferred_evidence": transferred.get(x.member_id, [])}
                         for x in m.members if x.member_id in keep],
@@ -95,8 +98,9 @@ def construct_header(run: ConstructRun, *, patient_filter: Sequence[str] | None,
         "input_digest": digest, "patients": len(run.patients),
         "patient_filter": sorted(patient_filter) if patient_filter else None,
         "retention_reviews_sha256": reviews_sha256,
-        "claim": ("research candidates supported by external knowledge and terminology; context nodes are external "
-                  "knowledge, never patient findings; not clinically validated"),
+        "claim": ("research candidates built from the patient's recorded and derived clinical concepts; terminology "
+                  "and external knowledge only relate recorded concepts and never add a node; not clinically "
+                  "validated"),
     }
 
 
@@ -147,7 +151,8 @@ def construct_summary(run: ConstructRun) -> dict:
     return {"patients": r["patients"], "candidates": r["candidates"], "motifs": r["motifs"],
             "multi_disease_motifs": r["multi_disease_motifs"],
             "patients_with_motifs": r["patients_with_motifs"], "contextual_only": st.get("contextual_only", 0),
-            "isolated": st.get("isolated", 0), "context_concepts": r["context_concepts"]}
+            "isolated": st.get("isolated", 0), "unrecorded_kg_nodes": r["unrecorded_kg_nodes_in_motifs"],
+            "knowledge_rows_between_members": r["knowledge_rows_between_members"]}
 
 
 def write_construct_run(run: ConstructRun, header: dict, out_dir: Path) -> dict[str, Path]:

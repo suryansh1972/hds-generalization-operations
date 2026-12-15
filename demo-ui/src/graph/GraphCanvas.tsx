@@ -4,8 +4,7 @@ import { GROUPS, shortLabel, type GEdge, type GNode, type Graph } from "./build"
 import { layered, radial, type Layout, type Point } from "./layout";
 
 const RADIUS: Record<string, number> = { patient: 17, disease: 15, related_disease: 13, diagnosis: 9, medication: 10, measurement: 10,
-  phenotype: 10, related: 10, procedure: 10, results: 8, ctx_phenotype: 6, ctx_disease: 7, ctx_drug: 6, ctx_gene: 6,
-  ctx_other: 6 };
+  phenotype: 10, related: 10, procedure: 10, results: 8 };
 interface Transform { x: number; y: number; k: number }
 
 export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, onSelect, onOpen }: {
@@ -142,7 +141,7 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, on
             const dx = anchor === "middle" ? 0 : left ? -(r + 6) : r + 6;
             return (
               <g key={n.id} transform={`translate(${p.x},${p.y})`} tabIndex={0} role="button" aria-label={n.label}
-                 className={`node${n.external ? " external" : ""}${n.recorded ? " recorded" : ""}${n.removed ? (n.removedKind === "contextual_relevance" ? " excluded" : " removed") : ""}${n.pending ? " pending" : ""}${selected === n.id ? " selected" : ""}${dim(n.id) ? " faded" : ""}`}
+                 className={`node${n.removed ? " removed" : ""}${n.pending ? " pending" : ""}${selected === n.id ? " selected" : ""}${dim(n.id) ? " faded" : ""}`}
                  style={{ "--node": GROUPS[n.group].color } as React.CSSProperties}
                  onPointerDown={(e) => down(e, n.id)}
                  onClick={(e) => { e.stopPropagation(); onSelect(n, null); }}
@@ -159,7 +158,7 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, on
                     {shortLabel(n.label, n.group === "results" ? 52 : 34)}
                   </text>
                 )}
-                <title>{n.label}{n.external ? " — external knowledge, not a patient finding" : ""}{n.recorded ? " — but recorded for this patient elsewhere" : ""}{n.removed ? (n.removedKind === "contextual_relevance" ? ` — not in the reduced view (contextual relevance): ${n.removed.replace(/_/g, " ")}` : ` — removed in the reduced view (semantic redundancy): ${n.removed.replace(/_/g, " ")}`) : ""}</title>
+                <title>{n.label}{n.removed ? ` — removed in the reduced view (semantic redundancy): ${n.removed.replace(/_/g, " ")}` : ""}</title>
               </g>
             );
           })}

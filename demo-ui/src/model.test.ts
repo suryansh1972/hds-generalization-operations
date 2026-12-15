@@ -22,12 +22,12 @@ describe("loading", () => {
 });
 
 describe("motif graph", () => {
-  it("shows context only outside the clinical core, and marks what the reduced view removes", () => {
-    expect(labels(draw({ view: "core" }))).not.toContain("GENE1");
-    const full = draw();
-    expect(labels(full)).toContain("GENE1");
+  it("shows knowledge rows only as links between recorded concepts, and marks what the reduced view removes", () => {
+    const core = draw({ view: "core" }), full = draw();
+    expect(labels(core).sort()).toEqual(labels(full).sort());                   // knowledge never adds a node
+    expect(core.edges.some((e) => e.kind === "context")).toBe(false);
+    expect(full.edges.some((e) => e.kind === "context")).toBe(true);
     expect(full.nodes.find((n) => n.label === "Low platelets")?.removed).toBe("entailed_by_the_recorded_disease_definition");
-    expect(full.nodes.find((n) => n.label === "GENE1")?.external).toBe(true);
     const red = draw({ view: "reduced" });
     expect(labels(red)).not.toContain("Low platelets");
     expect(red.edges.some((e) => e.kind === "derived" || e.kind === "record")).toBe(true);
@@ -66,7 +66,9 @@ describe("motif graph", () => {
     const second = { ...motif, motif_id: "mo2", disease_key: "KG:D3", disease_label: "Other disease", diseases: [], dependencies: [] } as unknown as Motif;
     const g = patientGraph("SYN-1", [motif as unknown as Motif, second], rels);
     expect(g.nodes.filter((n) => n.group === "disease")).toHaveLength(2);
-    expect(g.nodes.filter((n) => n.group === "medication")).toHaveLength(1);
+    const meds = g.nodes.filter((n) => n.group === "medication");
+    expect(meds).toHaveLength(2);                                                // one node per recorded medication
+    expect(meds.every((n) => n.members.length === 2)).toBe(true);               // shared by both motifs
   });
 
   it("shows the related disease of a group and the dependency as a directed edge towards its cause", () => {
@@ -98,8 +100,6 @@ describe("motif graph", () => {
   it("separates redundancy from contextual relevance and draws a possible link without merging", () => {
     const g = draw();
     expect(g.nodes.find((n) => n.label === "Low platelets")).toMatchObject({ removedKind: "semantic_redundancy" });
-    expect(g.nodes.find((n) => n.label === "Genericdrug")).toMatchObject({ removedKind: "contextual_relevance" });
-    expect(draw({ view: "reduced" }).nodes.map((n) => n.label)).not.toContain("Genericdrug");
     const other = { ...motif, motif_id: "mo7", disease_key: "KG:D7", disease_label: "Other episode disease", diseases: [],
       dependencies: [], possible_links: [] } as unknown as Motif;
     const map = patientGraph("SYN-1", [motif as unknown as Motif, other], rels);
@@ -108,11 +108,11 @@ describe("motif graph", () => {
     expect(map.nodes.filter((n) => n.group === "disease")).toHaveLength(2);       // both motifs stay separate nodes
   });
 
-  it("marks external concepts that are also recorded for the patient, and keeps the knowledge rows of a link", () => {
+  it("draws a knowledge row between two recorded members with its rows and exposure", () => {
     const g = draw();
-    expect(g.nodes.find((n) => n.label === "Interactdrug")).toMatchObject({ external: true, recorded: true });
-    expect(g.nodes.find((n) => n.label === "GENE1")?.recorded).toBe(false);
     const link = g.edges.find((e) => e.label === "interaction")!;
+    const ends = [link.source, link.target].map((id) => g.nodes.find((n) => n.id === id)!.label).sort();
+    expect(ends).toEqual(["Interactdrug", "Synthdrug"]);                         // both recorded for the patient
     expect(link.rows?.[0].detail[0]).toBe("synthetic interaction text");
   });
 });

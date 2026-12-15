@@ -1,12 +1,13 @@
-// A motif (or a patient's motifs) as a drawable graph. Nodes and edges are the run's members and edges; the only
-// presentation step is that a measurement label's many observations can be shown as one "n results" node.
+// A motif (or a patient's motifs) as a drawable graph. Nodes are the run's members (all recorded or derived from the
+// record); edges are its relations and the knowledge rows between members. The only presentation step is that a
+// measurement label's many observations can be shown as one "n results" node.
 import type { Edge, Member, Motif, PossibleLink, ReducedMotif, Relation } from "../types";
 
 export type View = "core" | "enriched" | "reduced";
 
 export type Group =
   | "patient" | "diagnosis" | "disease" | "related_disease" | "medication" | "measurement" | "phenotype" | "related" | "procedure"
-  | "results" | "ctx_phenotype" | "ctx_disease" | "ctx_drug" | "ctx_gene" | "ctx_other";
+  | "results";
 
 export const GROUPS: Record<Group, { label: string; color: string }> = {
   patient: { label: "Patient", color: "var(--c-patient)" },
@@ -19,11 +20,6 @@ export const GROUPS: Record<Group, { label: string; color: string }> = {
   related_disease: { label: "Related disease (grouped)", color: "var(--c-related)" },
   procedure: { label: "Procedure", color: "var(--c-procedure)" },
   results: { label: "Observation results", color: "var(--c-results)" },
-  ctx_phenotype: { label: "KG phenotype", color: "var(--c-phenotype)" },
-  ctx_disease: { label: "KG disease", color: "var(--c-disease)" },
-  ctx_drug: { label: "KG drug", color: "var(--c-medication)" },
-  ctx_gene: { label: "KG gene", color: "var(--c-gene)" },
-  ctx_other: { label: "KG context", color: "var(--c-results)" },
 };
 
 export type EdgeKind = "record" | "derived" | "support" | "broader" | "context" | "possible";
@@ -32,14 +28,12 @@ export interface GNode {
   id: string;
   label: string;
   group: Group;
-  external: boolean;              // knowledge, not a patient finding
-  ring: number;                   // 0 disease, 1 patient-grounded, 2 results and context
+  ring: number;                   // 0 disease, 1 patient-grounded, 2 results
   removed: string;                // retention reason when the reduced projection drops it, else ""
-  removedKind?: string;           // semantic_redundancy (a stand-in keeps its evidence) | contextual_relevance (not relevant)
+  removedKind?: string;           // semantic_redundancy: a retained member stands for it
   pending: boolean;               // retention is null: waiting for review
   members: Member[];
   badge?: string;
-  recorded?: boolean;             // external concept the record holds for this patient elsewhere (other motif)
 }
 
 export interface GEdge {
@@ -54,11 +48,6 @@ export function groupOf(m: Member): Group {
   if (m.role === "diagnosis") return "diagnosis";
   if (m.role === "disease_concept") return m.disease_role === "related" ? "related_disease" : "disease";
   if (m.role === "observation" || m.role === "bucket" || m.role === "context_measurement") return "results";
-  if (m.role === "kg_phenotype") return "ctx_phenotype";
-  if (m.role === "context_concept") {
-    return ({ phenotype: "ctx_phenotype", disease: "ctx_disease", drug: "ctx_drug", gene: "ctx_gene" } as
-      Record<string, Group>)[m.kind] ?? "ctx_other";
-  }
   if (m.kind === "medication") return "medication";
   if (m.kind === "measurement_phenotype") return "measurement";
   if (m.kind === "disease") return "related";
@@ -74,7 +63,7 @@ export const shortLabel = (s: string, n = 34) => {
 };
 
 export function edgeKind(e: Edge, relations: Map<string, Relation>): EdgeKind {
-  if (e.rel.startsWith("kg:") || e.rel === "hpo_parent_of") return "context";
+  if (e.rel.startsWith("kg:")) return "context";            // a knowledge row between two recorded concepts
   const rs = (e.relation_ids ?? []).map((i) => relations.get(i)).filter(Boolean) as Relation[];
   if (e.relation_ids?.length) {
     return rs.length > 0 && rs.every((r) => r.evidence_class === "broader_external") ? "broader" : "support";
@@ -93,12 +82,12 @@ export function motifGraph(motif: Motif, reduced: ReducedMotif | undefined, rela
                            opts: Options): Graph {
   const useReduced = opts.view === "reduced" && reduced;
   let members: Member[] = useReduced ? reduced.members : motif.members;
-  const edges: Edge[] = useReduced ? reduced.edges : motif.edges;
+  let edges: Edge[] = useReduced ? reduced.edges : motif.edges;
   if (opts.view === "reduced" && !reduced) {
     const keep = new Set(motif.reduced_member_ids);
     members = members.filter((m) => keep.has(m.member_id));
   }
-  if (opts.view === "core") members = members.filter((m) => m.role !== "context_concept");
+  if (opts.view === "core") edges = edges.filter((e) => !e.rel.startsWith("kg:"));   // the record and its relations only
 
   const byId = new Map(members.map((m) => [m.member_id, m]));
   const nodes = new Map<string, GNode>();
@@ -113,12 +102,10 @@ export function motifGraph(motif: Motif, reduced: ReducedMotif | undefined, rela
       id: m.member_id,
       label: m.role === "patient" ? motif.patient_id : m.label ?? m.concept ?? m.role,
       group,
-      external: m.role === "context_concept" || m.role === "kg_phenotype",
-      recorded: m.role === "context_concept" && (m.context?.recorded_for_patient?.length ?? 0) > 0,
-      ring: m.role === "disease_concept" ? 0 : m.role === "context_concept" || m.role === "kg_phenotype" ? 2 : 1,
+      ring: m.role === "disease_concept" ? 0 : 1,
       removed: opts.view !== "reduced" && m.attribute_retained === false ? m.retention_reason : "",
       removedKind: m.attribute_retained === false ? m.retention_kind : undefined,
-      pending: m.attribute_retained === null && (m.role === "attribute" || m.role === "context_concept"),
+      pending: m.attribute_retained === null && m.role === "attribute",
       members: [m],
     });
     alias.set(m.member_id, m.member_id);
@@ -136,7 +123,7 @@ export function motifGraph(motif: Motif, reduced: ReducedMotif | undefined, rela
       const to = target.get(m.member_id) ?? "";
       const id = opts.results === "all" ? m.member_id : `results|${m.role}|${to}|${m.concept}`;
       const node = nodes.get(id) ?? {
-        id, label: m.label ?? "result", group: "results" as Group, external: false, ring: 2, removed: "",
+        id, label: m.label ?? "result", group: "results" as Group, ring: 2, removed: "",
         pending: false, members: [] as Member[],
       };
       node.members.push(m);
@@ -178,12 +165,10 @@ export function motifGraph(motif: Motif, reduced: ReducedMotif | undefined, rela
                          rows: [...(e.kg_edges ?? [])] });
   }
 
-  // nothing floats: a node whose only drawn link was hidden is tied to the patient (a record) or the disease
+  // nothing floats: a node whose only drawn link was hidden is tied to the patient (it is a record of the patient)
   const linked = new Set([...out.values()].flatMap((e) => [e.source, e.target]));
-  const patient = [...nodes.values()].find((n) => n.group === "patient");
-  const disease = [...nodes.values()].find((n) => n.group === "disease");
+  const hub = [...nodes.values()].find((n) => n.group === "patient");
   for (const n of nodes.values()) {
-    const hub = n.external ? disease : patient;
     if (!linked.has(n.id) && hub && hub !== n) {
       out.set(`${hub.id}|${n.id}|record`, { id: `${hub.id}|${n.id}|record`, source: hub.id, target: n.id,
                                            kind: "record", label: "record", relationIds: [] });
@@ -196,7 +181,7 @@ export function motifGraph(motif: Motif, reduced: ReducedMotif | undefined, rela
  *  patient-grounded attributes the motifs share */
 export function patientGraph(patient: string, motifs: Motif[], relations: Map<string, Relation>): Graph {
   const nodes = new Map<string, GNode>([["patient", {
-    id: "patient", label: patient, group: "patient", external: false, ring: 0, removed: "", pending: false, members: [],
+    id: "patient", label: patient, group: "patient", ring: 0, removed: "", pending: false, members: [],
   }]]);
   const edges = new Map<string, GEdge>();
   const links: PossibleLink[] = [];
@@ -204,7 +189,7 @@ export function patientGraph(patient: string, motifs: Motif[], relations: Map<st
   const diseaseNode = (key: string, label: string, concept: Member | undefined) => {
     const id = own.get(key) ?? `dis|${key}`;
     if (!nodes.has(id)) {
-      nodes.set(id, { id, label, group: own.has(key) ? "disease" : "related_disease", external: false, ring: 1,
+      nodes.set(id, { id, label, group: own.has(key) ? "disease" : "related_disease", ring: 1,
                       removed: "", pending: false, members: concept ? [concept] : [] });
       edges.set(`patient|${id}`, { id: `patient|${id}`, source: "patient", target: id, kind: "record",
                                    label: "diagnosis", relationIds: [] });
@@ -230,7 +215,7 @@ export function patientGraph(patient: string, motifs: Motif[], relations: Map<st
     for (const a of m.members) {
       if (a.role !== "attribute") continue;
       const id = `attr|${a.kind}|${a.concept}`;
-      const node = nodes.get(id) ?? { id, label: a.label ?? a.concept ?? "", group: groupOf(a), external: false,
+      const node = nodes.get(id) ?? { id, label: a.label ?? a.concept ?? "", group: groupOf(a),
                                       ring: 2, removed: "", pending: false, members: [] };
       node.members.push(a);
       nodes.set(id, node);

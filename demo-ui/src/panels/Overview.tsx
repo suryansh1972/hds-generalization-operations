@@ -23,13 +23,14 @@ export function Overview({ run, onOpen }: { run: Run; onOpen: (patient: string) 
     ["patients with motifs", r.patients_with_motifs, `of ${r.patients ?? run.patients.length}`],
     ["contextual only", r.candidates_by_status?.contextual_only, "candidates, not motifs"],
     ["isolated", r.candidates_by_status?.isolated, "no typed relation"],
-    ["context nodes", r.context_concepts, "external knowledge shown"],
+    ["knowledge rows", r.knowledge_rows_between_members, "between recorded concepts"],
+    ["unrecorded KG nodes", r.unrecorded_kg_nodes_in_motifs, "in motifs"],
   ];
   const busiest = [...run.patients].sort((a, b) => b.motifs - a.motifs);
   return (
     <div className="overview">
       <h2>Run overview</h2>
-      <p className="note">Research candidates supported by external knowledge and terminology. Not clinically validated.</p>
+      <p className="note">Research candidates built from the patient's recorded concepts; knowledge only relates them. Not clinically validated.</p>
       <div className="kpis">
         {kpis.map(([label, n, sub]) => (
           <div key={label} className="kpi"><b>{n?.toLocaleString() ?? "–"}</b><span>{label}</span><small>{sub}</small></div>
@@ -38,12 +39,14 @@ export function Overview({ run, onOpen }: { run: Run; onOpen: (patient: string) 
       <div className="cards">
         <Bars title="Motifs by relation type" data={r.motifs_by_relation_type} />
         <Bars title="Disease grouping relations" data={r.grouping_dependencies_by_relation_type} />
-        <Bars title="Knowledge rows by seed" data={r.knowledge_rows_by_seed_type} />
-        <Bars title="Active interactions by recorded exposure" data={r.active_interaction_rows_by_exposure} />
+        <Bars title="Knowledge rows between recorded concepts, by seed" data={r.knowledge_rows_between_members_by_seed_type} />
+        <Bars title="Interactions by recorded exposure" data={r.interaction_rows_by_basis_and_exposure} />
         <Bars title="Disease grouping by category" data={r.grouping_links_by_category} />
         <Bars title="How motifs are supported" data={r.motifs_by_support_breadth} />
         <Bars title="Patient attributes in motifs" data={r.grounded_attributes_by_kind} />
-        <Bars title="Context nodes by category" data={r.context_category_memberships} />
+        <Bars title="Knowledge rows between members, by category" data={r.knowledge_rows_between_members_by_category} />
+        <Bars title="Relationships to concepts recorded outside the motif" data={r.relationships_to_recorded_concepts_by_category} />
+        <Bars title="Why those concepts are not members" data={r.relationships_to_recorded_concepts_by_membership} />
         <Bars title="Removed in reduced views" data={r.removed_by_reason} />
         <section className="card">
           <h4>Patients with most motifs</h4>

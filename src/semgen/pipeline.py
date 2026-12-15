@@ -20,7 +20,6 @@ it is never read as "no relation".
 """
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +33,7 @@ from semgen.knowledge import OptimusKG
 from semgen.model import Subject
 from semgen.record_view import record_summary
 from semgen.refrange import MayoSource, open_mayo
-from semgen.relations import Anchor, Sources
+from semgen.relations import Sources
 from semgen.report import summary
 from semgen.retention import MotifFacts, RetentionReview, assess
 from semgen.snomed import Hierarchy, load_rf2
@@ -42,7 +41,7 @@ from semgen.terminology import MotifPolicy, Terminology, load_policy
 from semgen.umls import UmlsIndex
 
 STAGES = ("patient_graph", "normative_bucketing", "terminology_reconciliation", "motif_identification",
-          "enriched_motif_construction", "attribute_removal")
+          "patient_constrained_motif_construction", "attribute_removal")
 SNOMED = "http://snomed.info/sct"
 
 
@@ -134,56 +133,11 @@ def _prepare_umls(t: Terminology, facts: Sequence[Fact]) -> None:
     t.umls.prepare(codes, cuis)
 
 
-def _retention_facts(motifs: Sequence[PatientMotif], ident: IdentificationResult,
-                     t: Terminology) -> dict[str, MotifFacts]:
-    """Per motif, what attribute removal reads: relation frequencies and definitional relations, the recorded
-    diseases' own concepts, and which context concepts are verifiably broader than a retained one."""
+def _retention_facts(motifs: Sequence[PatientMotif], ident: IdentificationResult) -> dict[str, MotifFacts]:
+    """Per motif, what attribute removal reads: relation frequencies and definitional relations."""
     freq = {r.relation_id: r.frequency for r in ident.relations}
     definitional = frozenset(r.relation_id for r in ident.relations if r.definitional)
-    anchors = {a.key: a for a in ident.anchors}
-    out = {}
-    for m in motifs:
-        keys = [d["key"] for d in m.diseases]
-        out[m.motif_id] = MotifFacts(freq, definitional, frozenset().union(*(anchors[k].record_cuis for k in keys)),
-                                     _broader_context(m, [anchors[k] for k in keys], t))
-    return out
-
-
-def _broader_context(m: PatientMotif, group: list[Anchor], t: Terminology) -> dict[str, str]:
-    """Context member -> the more specific member it is redundant with, only when it connects at most one
-    patient-grounded member (knowledge that links several members is kept). Phenotypes: HPO ancestor of a retained
-    phenotype of the motif. Parent diseases: the KG parent whose concept SNOMED CT also states as an ancestor of a
-    recorded disease of the motif (both hierarchies agree); the stand-in is that disease."""
-    if t.kg is None:
-        return {}
-    grounded = {x.member_id for x in m.members if x.role in ("attribute", "disease_concept")}
-    links: dict[str, set[str]] = defaultdict(set)
-    for e in m.edges:
-        for one, other in ((e.source, e.target), (e.target, e.source)):
-            if other in grounded:
-                links[one].add(other)
-    out: dict[str, str] = {}
-    phenotypes: dict[str, str] = {}      # HPO id -> member id, patient-grounded first
-    for x in sorted(m.members, key=lambda x: (x.role != "attribute", x.member_id)):
-        if x.concept and x.concept.startswith("HP_") and (x.role == "attribute" or
-                                                          (x.role == "context_concept" and x.kind == "phenotype")):
-            phenotypes.setdefault(x.concept, x.member_id)
-    context = {x.concept: x.member_id for x in m.members
-               if x.role == "context_concept" and x.kind == "phenotype" and x.concept}
-    for specific, member_id in sorted(phenotypes.items()):
-        for broader in t.kg.phenotype_ancestors(specific):
-            if broader in context and context[broader] != member_id and len(links[context[broader]]) < 2:
-                out.setdefault(context[broader], member_id)
-    if t.h is not None and t.umls is not None:
-        diseases = {x.disease_key: x.member_id for x in m.members if x.role == "disease_concept"}
-        for da in group:
-            ancestors = frozenset().union(*(t.h.ancestors(c) for c in da.snomed)) if da.snomed else frozenset()
-            for x in m.members:
-                if x.role == "context_concept" and x.kind == "disease" and len(links[x.member_id]) < 2:
-                    codes = {c for cui in x.context.get("umls_cuis", ()) for c in t.umls.snomed_codes(cui)}
-                    if codes & ancestors:
-                        out.setdefault(x.member_id, diseases[da.key])
-    return out
+    return {m.motif_id: MotifFacts(freq, definitional) for m in motifs}
 
 
 def _graph_summary(record) -> dict:
@@ -220,7 +174,7 @@ def run_construct(sources: ConstructSources, patients: Sequence[str] | None = No
         except ConstructionError as e:
             raise ConstructRunError(str(e)) from e
         motifs, context, patterns = attach(motifs, ident, terms)                                     # 5 (context)
-        facts_by_key = _retention_facts(motifs, ident, terms)
+        facts_by_key = _retention_facts(motifs, ident)
         motifs = tuple(assess(m, facts_by_key[m.motif_id], sources.policy, reviews) for m in motifs)   # stage 6
         status: dict[str, int] = {}
         counts: dict[str, int] = {}

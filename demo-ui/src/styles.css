@@ -78,19 +78,15 @@ main.scroll { overflow: auto; }
 
 .node { cursor: pointer; transition: opacity .12s; }
 .node circle, .node rect, .node > path { fill: var(--node); stroke: var(--panel); stroke-width: 2; }
-.node.external circle, .node.external rect { fill: var(--canvas); stroke: var(--node); stroke-width: 2.2; }
 .node.pending circle, .node.pending rect { stroke: var(--warn); stroke-dasharray: 3 2; }
 .node.removed circle, .node.removed rect { stroke: var(--bad); stroke-width: 2.5; opacity: .55; }
 .node.removed .label { text-decoration: line-through; fill: var(--mut); }
 .link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0 6px 0 0; font: inherit; text-decoration: underline; }
-.node.excluded circle, .node.excluded rect { stroke: var(--mut); stroke-width: 2.2; stroke-dasharray: 1 3; opacity: .6; }
 .edge.possible path:not(.hit) { stroke: var(--warn); stroke-width: 1.6; stroke-dasharray: 1 5; }
-.legend i.dot.excluded { background: transparent; border: 2px dotted var(--mut); }
 .legend i.line.possible { border-top: 2px dotted var(--warn); }
 .node.selected circle, .node.selected rect, .node.selected > path { stroke: var(--fg); stroke-width: 3; opacity: 1; }
 .node.faded { opacity: .18; }
 .node text.label { font-size: 12px; fill: var(--fg); paint-order: stroke; stroke: var(--canvas); stroke-width: 3.5px; stroke-linejoin: round; }
-.node.external text.label { fill: var(--mut); font-size: 11px; }
 .node text.badge { font-size: 9px; font-weight: 700; fill: var(--panel); pointer-events: none; }
 
 .legend { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 7px 12px; background: var(--panel); border-top: 1px solid var(--line); font-size: 11.5px; color: var(--mut); }
@@ -98,12 +94,9 @@ main.scroll { overflow: auto; }
 .legend button.off { opacity: .4; text-decoration: line-through; }
 .legend span { display: flex; align-items: center; gap: 5px; }
 .legend i { width: 9px; height: 9px; border-radius: 50%; background: var(--node); }
-.legend i.ring { background: transparent; border: 2px solid var(--node); }
 .legend i.line { width: 18px; height: 0; border-radius: 0; background: none; border-top: 2px solid var(--accent); }
 .legend i.line.broader { border-top: 2px dashed var(--warn); }
 .legend i.line.context { border-top: 2px dotted var(--mut); }
-.legend i.ring.recorded { border-color: var(--c-diagnosis); border-style: double; border-width: 4px; width: 12px; height: 12px; }
-.node.recorded circle, .node.recorded rect { stroke-width: 3.2; stroke-dasharray: 3 2; }
 .arrowhead { fill: var(--accent); }
 .legend i.dot.pending { background: transparent; border: 2px dashed var(--warn); }
 .legend i.dot.removed { background: transparent; border: 2px solid var(--bad); }
@@ -112,7 +105,6 @@ aside h3 { margin: 4px 0 6px; font-size: 16px; line-height: 1.3; }
 .kicker { display: flex; align-items: center; gap: 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mut); }
 .kicker i { width: 8px; height: 8px; border-radius: 50%; }
 .note { color: var(--mut); margin: 4px 0 10px; }
-.note.external { border-left: 3px solid var(--warn); padding-left: 8px; }
 .hint { font-size: 12px; color: var(--mut); }
 .info { background: var(--soft); padding: 6px 9px; border-radius: 7px; }
 .retention { margin: 0 0 10px; }

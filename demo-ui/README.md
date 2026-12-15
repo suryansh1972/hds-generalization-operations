@@ -35,10 +35,10 @@ loopback only; the dev server proxies it). `npm test` runs the tests, `npm run b
 - **Graph** (centre):
   - *Motif* draws one disease group: the patient, its diagnosis records, the anchor disease and any related disease
     (square nodes, an arrow from the dependent to its cause, e.g. anaemia → chronic kidney disease, "due to"), the
-    patient attributes that support them (medications, measurement findings, procedures), their observations, and
-    external context. An external concept the record also holds elsewhere is drawn with a dashed thick outline
-    ("also recorded for this patient"); a link's knowledge rows (class, seed, sources) are in the inspector.
-    *Supported core* hides all external knowledge; *External knowledge* shows it; *Reduced* shows what attribute removal
+    patient attributes that support them (medications, measurement findings, procedures) and their observations. Every
+    node is recorded or derived for the patient; a link's knowledge rows (class, seed, sources) are in the inspector, and a
+    member's knowledge relationships to concepts recorded outside the motif are listed there, never drawn as nodes.
+    *Recorded concepts* hides knowledge-graph edges; *Knowledge relationships* shows them; *Reduced* shows what attribute removal
     keeps (edges of a removed member move to the member that stands for it). *Recorded context* (not a graph) lists what
     the encounters of the motif's diagnoses hold, by stay and by kind (diagnoses, procedures, medications, HDS findings,
     measurements), each with its attribution: supported (a knowledge-supported member), compatible (a contextual relation
@@ -48,8 +48,7 @@ loopback only; the dev server proxies it). `npm test` runs the tests, `npm run b
     attributes they share (a number on a node says how many).
   - Radial or layered layout; observations grouped or one by one; link names; record links; find in graph; click a
     legend entry to hide a kind. Drag nodes, scroll to zoom, double-click a disease on the map to open it.
-  - Encoding: filled = recorded or derived for the patient; **hollow ring = external knowledge, never a patient
-    finding**; red ring and strike-through = removed in the reduced view; dashed amber ring = pending review; solid
+  - Encoding: filled = recorded or derived for the patient (every node); red ring and strike-through = removed in the reduced view; dashed amber ring = pending review; solid
     blue link = qualifying support; dashed amber link = support through a parent disease; dotted = knowledge-graph row.
 - **Inspector** (right): for a node, its source records, why it is in the motif (each relation with status, source and
   evidence), measured values over time against the laboratory range, medication ingredients / products / events,

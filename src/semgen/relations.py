@@ -20,7 +20,18 @@ R6     SNOMED CT ``interprets`` +              the disease's definition and a re
        ``has interpretation``                  reading interpret the same observable in one relationship group, the
                                                interpretation agreeing with the Observation's own bucket (a descendant
                                                observable is contextual)
+R6b    SNOMED CT reading                      a recorded Observation's HDS SNOMED CT reading is the disease's concept, a
+                                               concept the disease is a kind of, or a kind of the disease; the reading
+                                               agrees with the Observation's bucket
+R5b    SNOMED CT site + morphology             a recorded procedure's site and morphology equal or subsume the disease's
+                                               finding site and associated morphology (a site alone relates nothing)
+R9     SNOMED CT symptom / finding             a recorded symptom or finding Condition named by a defining attribute of
+                                               the disease (or naming it), or one a kind of the other
 =====  =====================================  =========================================================================
+
+``membership``: every qualifying record admits its attribute to the motifs that hold its disease; an established
+non-approval use (an Open Targets indication at the approved phase without a label reference, a source's off-label use)
+admits it too while staying ``contextual``: it never qualifies, anchors or groups a disease.
 
 Every record has a ``status``: ``qualifying``; ``contextual`` (relevant knowledge that does not establish support:
 trial-phase or off-label indications, phenotype rows curated for another record, descendant observables, SNOMED CT
@@ -87,6 +98,8 @@ class RelationRecord(_Frozen):
     temporal: dict[str, int]
     order: dict[str, int]
     qualifies: bool                       # status == "qualifying"
+    membership: bool = False              # the attribute joins a motif that holds the disease (every qualifying
+    #                                       relation; also an established non-approval use: never qualifies, never groups)
     status: Status
     reason: str = ""
     definitional: bool = False            # the attribute is part of what the recorded disease concept itself states
@@ -105,6 +118,8 @@ class Anchor:
     cuis: set[str] = field(default_factory=set)     # record CUIs, plus the node's when the mapping is exact/equivalent
     record_cuis: set[str] = field(default_factory=set)   # the record codes' own concepts only
     broader: set[str] = field(default_factory=set)       # HDS codes verified broader than the record's diagnosis
+    broader_by_node: dict[str, str] = field(default_factory=dict)   # those of them verified through the accepted
+    #                                    kg_broader node whose concept they name: code -> that node
 
 
 def anchor_label(anchor: Anchor, terms) -> str:
@@ -139,6 +154,9 @@ class Attributes:
     ingredient_cuis: dict[str, frozenset[str]]            # ingredient SNOMED code -> its one UMLS concept (or none)
     procedures: dict[str, list[Fact]]                     # procedure SNOMED code -> occurrences
     encounters: dict[str, Encounter]
+    finding_checks: dict[str, str] = field(default_factory=dict)   # HDS finding -> agreement with its bucket
+    condition_codes: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)   # symptom / finding
+    #                                                   Condition -> its reasoning SNOMED CT codes (relation)
 
 
 @dataclass(frozen=True)
@@ -193,6 +211,7 @@ def _context(anchor: Anchor, occ: list[Fact], enc: dict[str, Encounter]) -> tupl
 def _record(anchor: Anchor, kind: AttributeKind, key: str, occ: list[Fact], enc: dict[str, Encounter], **kw) -> RelationRecord:
     """One relation record. ``status`` defaults to ``qualifying`` when ``qualifies`` and must be given otherwise."""
     kw.setdefault("status", "qualifying" if kw["qualifies"] else None)
+    kw["membership"] = kw["qualifies"] or kw.get("membership", False)
     if kw["status"] is None or (kw["status"] == "qualifying") != kw["qualifies"]:
         raise ValueError(f"relation {kw['relation_type']}: status {kw['status']} with qualifies={kw['qualifies']}")
     temporal, order = _context(anchor, occ, enc)
@@ -312,6 +331,7 @@ def indication_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[Re
                 ok, why = (approved_indication(assoc, src.policy, src.kg, drugs) if assoc.relation == "INDICATION"
                            else (False, f"relation {assoc.relation}"))
                 status = _indication_status(assoc.relation, ok, why)
+                member = not ok and _established_use(assoc, why, src.policy)
                 ev = (f"OptimusKG DRG-DIS row {assoc.row} {assoc.drug}->{assoc.disease}: "
                       f"{', '.join(f'{x.source}:{x.relation}' for x in assoc.relation_assertions)}; phase "
                       f"{assoc.highest_clinical_trial_phase}; references {', '.join(assoc.reference_ids[:5]) or 'none'}"
@@ -323,8 +343,23 @@ def indication_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[Re
                                    source="OptimusKG", source_ids=(f"drug_disease_row:{assoc.row}", f"kg_drug:{ing.kg_id}"),
                                    evidence_class="applicable_external" if ok else "not_qualifying", ingredient=ing.code,
                                    ingredient_scope=product.scope, evidence=ev, qualifies=ok, status=status,
-                                   reason="" if ok else why))
+                                   membership=member,
+                                   reason="" if ok else why + ("; an established use: the medication joins a motif "
+                                                               "that holds the disease, without qualifying it"
+                                                               if member else "")))
     return out
+
+
+def _established_use(assoc, why: str, policy: MotifPolicy) -> bool:
+    """A DRG-DIS row that is not an approved-indication assertion but states an established use: an Open Targets
+    indication at the approved phase without a regulatory label reference, or a source's off-label use. It admits the
+    medication to a motif holding the disease; it never qualifies the disease (no anchor, no group, no new motif)."""
+    pol = policy.section("indication_relation")
+    if assoc.relation in pol["membership_relations"]:
+        return True
+    phase = assoc.highest_clinical_trial_phase
+    return (assoc.relation == "INDICATION" and why.endswith("without a label reference") and phase is not None
+            and phase >= pol["open_targets_approved_phase"])
 
 
 # --- R3 ------------------------------------------------------------------------------------------------------------
@@ -473,7 +508,10 @@ def disease_hierarchy_relations(anchor: Anchor, a: Attributes, src: Sources) -> 
                 match="exact", source="SNOMED CT", source_ids=(f"{subtype} is_a {supertype}" if kind == "is_a"
                                                                 else f"{s} = {oc}",),
                 evidence_class="terminology_definition",
-                evidence=((f"the record's diagnosis is narrower than the HDS code {_fsn(src, s)} (UMLS), so it is a kind of "
+                evidence=((f"the HDS code {_fsn(src, s)} names the concept of the accepted node "
+                           f"{anchor.broader_by_node[s]}, which UMLS states broader than the record's diagnosis "
+                           f"(kg_broader), so the diagnosis is a kind of it; " if s in anchor.broader_by_node else
+                           f"the record's diagnosis is narrower than the HDS code {_fsn(src, s)} (UMLS), so it is a kind of "
                            f"it; " if upward_only else "") +
                           f"SNOMED CT (inferred hierarchy): {_fsn(src, s)} is {text} {_fsn(src, oc)}; both recorded for "
                           f"the patient ({shared}; the diagnoses keep their own stays and times)",),
@@ -499,6 +537,30 @@ def procedure_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[Rel
                                            evidence_class="terminology_definition",
                                            evidence=(f"SNOMED CT: {_fsn(src, code)} --{name}--> {_fsn(src, focus)}; "
                                                      f"recorded disease {_fsn(src, s)} ({match})",), qualifies=True))
+    pol = src.policy.section("snomed_procedure")
+    sites = {v for s in anchor.snomed for v in cm.values(s, pol["disease_site"])}
+    morphs = {v for s in anchor.snomed for v in cm.values(s, pol["disease_morphology"])}
+    if not (sites and morphs):
+        return out
+    focused = {r.attribute_key for r in out}
+    for code, occ in sorted(a.procedures.items()):
+        if code in focused:
+            continue
+        psite = {v for at in pol["site_attributes"] for v in cm.values(code, at)}
+        pmorph = {v for at in pol["morphology_attributes"] for v in cm.values(code, at)}
+        site = sorted((x, d) for x in psite for d in sites if x == d or x in h.ancestors(d))
+        morph = sorted((x, d) for x in pmorph for d in morphs if x == d or x in h.ancestors(d))
+        if not (site and morph):
+            continue     # a shared site alone is anatomical compatibility, never a relation
+        (ps, ds), (pm, dmo) = site[0], morph[0]
+        out.append(_record(anchor, "procedure", code, occ, a.encounters, relation_type="SNOMED_site_and_morphology",
+                           direction="procedure->disease", match=f"site:{'exact' if ps == ds else 'procedure_broader'};"
+                           f"morphology:{'exact' if pm == dmo else 'procedure_broader'}", source="SNOMED CT",
+                           source_ids=(f"{code} site {ps} >= {ds}", f"{code} morphology {pm} >= {dmo}"),
+                           evidence_class="terminology_definition",
+                           evidence=(f"SNOMED CT: {_fsn(src, code)} acts on {_fsn(src, pm)} at {_fsn(src, ps)}; the "
+                                     f"recorded disease's definition states {_fsn(src, dmo)} at {_fsn(src, ds)} (the "
+                                     "procedure's site and morphology, not an indication)",), qualifies=True))
     return out
 
 
@@ -611,6 +673,102 @@ def hpo_equivalent_relations(anchor: Anchor, a: Attributes, src: Sources) -> lis
                            qualifies=status == "qualifying", status=status, reason=reason,
                            definitional=status == "qualifying"))
     return out
+
+
+READING_WORDS = {"same_concept": "is", "disease_is_a_reading": "is a kind of",
+                 "reading_is_a_disease": "is a supertype of"}
+
+
+# --- SNOMED CT reading of a recorded measurement that is the recorded disease, or that the disease is a kind of ----------
+def reading_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[RelationRecord]:
+    """An out-of-range Observation whose HDS SNOMED CT reading is the recorded disease's own concept, a concept the
+    disease is a kind of (the disease's definition entails the reading: ``Thrombocytopenic disorder`` is a ``Platelet
+    count below reference range``), or a kind of the disease, the reading agreeing with the Observation's own bucket
+    (``finding_checks``). Qualifies through the terminology (no particular defining attribute needed); never confirms
+    the disease, which is recorded."""
+    h = src.hierarchy
+    if h is None or not anchor.snomed:
+        return []
+    accepted = set(src.policy.section("snomed_reading")["accepted_checks"])
+    found: dict[tuple[str, str], tuple[list[Fact], set[str]]] = {}
+    for f, res, b in a.findings:
+        add = f.added[0]
+        if b not in OUT_OF_RANGE or add.system != SNOMED_SYSTEM or a.finding_checks.get(f.fact_id) not in accepted:
+            continue
+        for s in sorted(anchor.snomed):
+            match = ("same_concept" if add.code == s else "disease_is_a_reading" if add.code in h.ancestors(s)
+                     else "reading_is_a_disease" if s in h.ancestors(add.code) else None)
+            if match is None:
+                continue
+            occ, ev = found.setdefault((res.kg_id if res.accepted and res.kg_id else add.code, match), ([], set()))
+            if f not in occ:
+                occ.append(f)
+            ev.add(f"{s}|{add.code}")
+            break
+    return [_record(anchor, "measurement_phenotype", key, occ, a.encounters, relation_type="SNOMED_reading",
+                    direction="disease->measurement", match=match, source="SNOMED CT", source_ids=tuple(sorted(ev)),
+                    evidence_class="terminology_definition",
+                    evidence=tuple(f"SNOMED CT: recorded disease {_fsn(src, e.split('|')[0])} "
+                                   f"{READING_WORDS[match]} "
+                                   f"the reading {_fsn(src, e.split('|')[1])} of the recorded value, which agrees with its "
+                                   "normative bucket" for e in sorted(ev)),
+                    qualifies=True, definitional=match != "reading_is_a_disease")
+            for (key, match), (occ, ev) in sorted(found.items())]
+
+
+def finding_condition_relations(anchor: Anchor, a: Attributes, src: Sources) -> list[RelationRecord]:
+    """A recorded symptom or finding Condition related to the recorded disease by SNOMED CT: a defining attribute of
+    either concept naming the other exactly (``due to``, ``after``, ``associated with``, ``has definitional
+    manifestation``), or one a kind of the other in the inferred hierarchy. A ``due to`` / ``after`` whose dependent is
+    recorded only in stays before its cause is contextual (as for two diseases)."""
+    cm, h = src.concept_model, src.hierarchy
+    if cm is None or h is None or not anchor.snomed:
+        return []
+    attrs = src.policy.section("snomed_finding_condition")["attributes"]
+    starts = {k: e.start for k, e in a.encounters.items()}
+    own = {f.fact_id for f in anchor.facts}
+    grouped: dict[tuple[AttributeKind, str], tuple[list[Fact], list[tuple]]] = {}
+    for f, cls, res in a.conditions:
+        if cls not in ("symptom", "finding") or f.fact_id in own:
+            continue
+        kind: AttributeKind = "symptom" if cls == "symptom" else "condition_phenotype"
+        for o in sorted({c for c, _ in src_codes(f, a)}):
+            for s in sorted(anchor.snomed):
+                hits = [(f"SNOMED_{n}", "disease->finding", f"{s} {t} {o}") for t, n in sorted(attrs.items())
+                        if o in cm.values(s, t)]
+                hits += [(f"SNOMED_{n}", "finding->disease", f"{o} {t} {s}") for t, n in sorted(attrs.items())
+                         if s in cm.values(o, t)]
+                if o in h.ancestors(s):
+                    hits.append(("SNOMED_is_a", "disease->finding", f"{s} is_a {o}"))
+                elif s in h.ancestors(o):
+                    hits.append(("SNOMED_is_a", "finding->disease", f"{o} is_a {s}"))
+                for hit in hits:
+                    occ, found = grouped.setdefault((kind, res.kg_id if res.accepted and res.kg_id else o), ([], []))
+                    if f not in occ:
+                        occ.append(f)
+                    if hit not in found:
+                        found.append(hit)
+    out = []
+    for (kind, key), (occ, found) in sorted(grouped.items()):
+        for rtype, direction, sid in found:
+            dependent_first = rtype in ("SNOMED_due_to", "SNOMED_after") and (
+                stays_before(anchor.facts, occ, starts) if direction == "disease->finding"
+                else stays_before(occ, anchor.facts, starts))
+            a_, t_, b_ = sid.split(" ")
+            out.append(_record(anchor, kind, key, occ, a.encounters, relation_type=rtype, direction=direction,
+                               match="exact", source="SNOMED CT", source_ids=(sid,),
+                               evidence_class="not_qualifying" if dependent_first else "terminology_definition",
+                               evidence=(f"SNOMED CT: {_fsn(src, a_)} {t_} {_fsn(src, b_)} (definition of the concepts, "
+                                         "not a statement about this patient)",),
+                               qualifies=not dependent_first, status="contextual" if dependent_first else "qualifying",
+                               reason="the dependent is recorded only in stays that begin before its cause"
+                               if dependent_first else ""))
+    return out
+
+
+def src_codes(f: Fact, a: Attributes) -> tuple[tuple[str, str], ...]:
+    """The SNOMED CT codes that stand for a recorded symptom / finding Condition in reasoning."""
+    return a.condition_codes.get(f.fact_id, ())
 
 
 # --- contextual: SNOMED CT causative agent, KG parent indications, subsumed disease-disease definitions -------------
@@ -835,7 +993,8 @@ def subsumed_disease_relations(anchor: Anchor, a: Attributes, src: Sources) -> l
 
 
 EXTRACTORS = (phenotype_relations, indication_relations, medrt_relations, disease_disease_relations,
-              disease_hierarchy_relations, procedure_relations, measurement_relations, hpo_equivalent_relations, parent_indication_relations,
+              disease_hierarchy_relations, procedure_relations, measurement_relations, hpo_equivalent_relations,
+              reading_relations, finding_condition_relations, parent_indication_relations,
               parent_medrt_relations, causative_agent_relations, snomed_parent_node_relations,
               subsumed_disease_relations)
 

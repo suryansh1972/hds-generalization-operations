@@ -1,26 +1,23 @@
-// What is behind a node, an edge or the whole motif: recorded events and values, supporting relations, external
-// provenance, attribute-removal decisions. Everything comes from the run files.
+// What is behind a node, an edge or the whole motif: recorded events and values, supporting relations, the knowledge
+// rows that relate recorded concepts, attribute-removal decisions. Everything comes from the run files.
 import type { GEdge, GNode } from "../graph/build";
 import { GROUPS } from "../graph/build";
-import type { Coding, Derived, Member, Motif, ReducedMotif, Relation } from "../types";
+import type { Coding, Derived, Member, Motif, RecordedRelationship, ReducedMotif, Relation } from "../types";
 import { Chip, Facts, Section, words } from "./ui";
 
 const day = (t: string | null | undefined) => (t ? t.slice(0, 10) : "no time");
 
 function Retention({ m, motif }: { m: Member; motif: Motif }) {
-  if (m.role !== "attribute" && m.role !== "context_concept") return null;
+  if (m.role !== "attribute") return null;
   const stand = m.merged_into ? motif.members.find((x) => x.member_id === m.merged_into) : undefined;
   const tone = m.attribute_retained === false ? "bad" : m.attribute_retained === null ? "warn" : "ok";
-  const relevance = m.retention_kind === "contextual_relevance";
-  const text = m.attribute_retained === false ? (relevance ? "excluded: not relevant" : "removed: redundant")
-    : m.attribute_retained === null ? "pending" : "retained";
+  const text = m.attribute_retained === false ? "removed: redundant" : m.attribute_retained === null ? "pending" : "retained";
   return (
     <div className="retention">
       <Chip tone={tone}>{text}</Chip>
       <span>{words(m.retention_reason)}</span>
-      {m.attribute_retained === false && <div className="muted">{relevance
-        ? "Contextual relevance: still in the full motif and the reference knowledge; no stand-in is needed."
-        : "Semantic redundancy: a retained member stands for it."}</div>}
+      {m.attribute_retained === false && <div className="muted">Semantic redundancy: a retained member stands for it;
+        every occurrence, code and relation stays available.</div>}
       {stand && <div className="muted">its evidence moves to <b>{stand.label}</b></div>}
     </div>
   );
@@ -38,6 +35,25 @@ export function RelationCard({ r }: { r: Relation }) {
       {r.reason && <div className="reason">{r.reason}</div>}
       {r.evidence.slice(0, 3).map((e, i) => <div key={i} className="evidence">{e}</div>)}
     </li>
+  );
+}
+
+/** knowledge rows from members to concepts recorded for the patient outside this motif (never nodes) */
+function OutsideRelationships({ rows, motif, onOpenMotif }: {
+  rows: RecordedRelationship[]; motif: Motif; onOpenMotif?: (id: string) => void;
+}) {
+  const label = (id: string) => motif.members.find((x) => x.member_id === id)?.label ?? id;
+  return (
+    <ul className="plain">{rows.slice(0, 40).map((x, i) => (
+      <li key={i}>
+        <b>{label(x.member)}</b> <Chip>{words(x.class)}</Chip> <b>{x.other.recorded_as.join(" / ") || x.other.kg_label}</b>
+        <div className="muted">{x.label} {words(x.relation).toLowerCase()} · {x.from} → {x.to}{x.sources?.length ? ` · ${x.sources.join(", ")}` : ""}
+          {x.temporal?.relation ? ` · ${words(x.temporal.relation)}` : ""}</div>
+        {x.membership && <div className="muted">not a member: <Chip>{words(x.membership.category)}</Chip> {x.membership.reason}</div>}
+        {x.exposure && <div className="muted">recorded exposure: <Chip tone="warn">{words(x.exposure.overlap)}</Chip> {words(x.exposure.basis)}</div>}
+        {x.other.held_by_motifs.filter((id) => id !== motif.motif_id).map((id) => (
+          <button key={id} className="link" onClick={() => onOpenMotif?.(id)}>open its motif</button>))}
+      </li>))}</ul>
   );
 }
 
@@ -174,7 +190,7 @@ function NodeDetail({ node, motif, relations, onOpenMotif }: {
   node: GNode; motif: Motif; relations: Map<string, Relation>; onOpenMotif?: (id: string) => void;
 }) {
   const m = node.members[0];
-  const rels = [...new Set(node.members.flatMap((x) => x.supporting ?? []))]
+  const rels = [...new Set(node.members.flatMap((x) => [...(x.supporting ?? []), ...(x.related ?? [])]))]
     .map((i) => relations.get(i)).filter(Boolean) as Relation[];
   const results = node.group === "results" || node.group === "measurement";
   const measured = node.group === "measurement"
@@ -182,14 +198,20 @@ function NodeDetail({ node, motif, relations, onOpenMotif }: {
         .map((e) => motif.members.find((x) => x.member_id === e.source)!).filter(Boolean)
     : node.members;
   const info = m?.information;
+  const ids = new Set(node.members.map((x) => x.member_id));
+  const outside = (motif.relationships_to_recorded_concepts ?? []).filter((x) => ids.has(x.member));
   return (
     <div>
       <div className="kicker"><i style={{ background: GROUPS[node.group].color }} />{GROUPS[node.group].label}</div>
       <h3>{node.label}</h3>
-      <p className={node.external ? "note external" : "note"}>
-        {node.external ? "External knowledge. Not a finding of this patient." :
-          m?.prov === "derived" ? "Derived from the patient's record." : m?.prov === "context" ? "Terminology / knowledge." : "Recorded for this patient."}
+      <p className="note">
+        {m?.prov === "derived" ? "Derived from the patient's record." : m?.role === "disease_concept"
+          ? "The concept of the patient's recorded diagnosis." : "Recorded for this patient."}
       </p>
+      {m?.membership_basis && m.membership_basis !== "qualifying_relation" && (
+        <p className="note">{m.membership_basis === "established_use"
+          ? "Joins the motif through an established use for its disease; it does not qualify the motif."
+          : `Joins through a knowledge row to another member (${(m.related_members ?? []).map(([, r]) => words(r)).join(", ")}); it supports no disease.`}</p>)}
       {m && <Retention m={m} motif={motif} />}
       {m && node.group !== "results" && (
         <Facts rows={[
@@ -219,32 +241,9 @@ function NodeDetail({ node, motif, relations, onOpenMotif }: {
       {m?.role === "disease_concept" && m.disease_role && (
         <p className="note">{m.disease_role === "anchor" ? "Anchor disease of this motif." : "Related disease: recorded for this patient and grouped through a SNOMED CT dependency."}</p>
       )}
-      {m?.context?.basis?.length > 0 && (
-        <p className="note">Why it is in the enriched motif: {m.context.basis.map((b: string) => words(b)).join(", ")}
-          {m.context.connected_members > 1 ? ` (${m.context.connected_members} clinical members connect to it)` : ""}.</p>
-      )}
-      {(m?.context?.held_by_motifs ?? []).filter((id: string) => id !== motif.motif_id).length > 0 && (
-        <p className="note">Also a member of other motifs of this patient (independent, not merged):{" "}
-          {(m.context.held_by_motifs as string[]).filter((id) => id !== motif.motif_id)
-            .map((id) => <button key={id} className="link" onClick={() => onOpenMotif?.(id)}>open motif</button>)}</p>
-      )}
-      {m?.context?.recorded_for_patient?.length > 0 && (
-        <p className="note">Also recorded for this patient: {m.context.recorded_for_patient.join(", ")}. The knowledge row below is still external knowledge.</p>
-      )}
-      {m?.context?.kg_edges && (
-        <Section title="Knowledge-graph rows" count={m.context.kg_edges.length} open>
-          <ul className="plain">
-            {m.context.kg_edges.slice(0, 20).map((e: any, i: number) => (
-              <li key={i}>
-                <b>{e.label} {words(e.relation).toLowerCase()}</b>{e.class && <> <Chip>{words(e.class)}</Chip></>}
-                {e.seed_type && <div className="muted">from the {e.seed_type} seed</div>}
-                {e.exposure && <div className="muted">recorded exposure: <Chip tone={e.exposure.overlap === "overlap" ? "warn" : "neutral"}>{words(e.exposure.overlap)}</Chip> {words(e.exposure.basis)}</div>}
-                <div className="muted">{e.from} → {e.to}{e.sources?.length ? ` · ${e.sources.join(", ")}` : ""}
-                  {e.applicability ? ` · ${words(e.applicability)}` : ""}{e.frequency?.length ? ` · frequency ${e.frequency.join(", ")}` : ""}</div>
-                {e.references?.length > 0 && <div className="evidence">{e.references.slice(0, 4).join(", ")}</div>}
-              </li>
-            ))}
-          </ul>
+      {outside.length > 0 && (
+        <Section title="Related concepts recorded outside this motif (knowledge, not members)" count={outside.length}>
+          <OutsideRelationships rows={outside} motif={motif} onOpenMotif={onOpenMotif} />
         </Section>
       )}
       {(m?.transferred_evidence?.length ?? 0) > 0 && (
@@ -260,12 +259,12 @@ function NodeDetail({ node, motif, relations, onOpenMotif }: {
 export function MotifSummary({ motif, reduced, related, onOpenMotif }: {
   motif: Motif; reduced?: ReducedMotif; related: Relation[]; onOpenMotif?: (id: string) => void;
 }) {
-  const gone = motif.members.filter((x) => x.attribute_retained === false);
-  const removed = gone.filter((x) => x.retention_kind !== "contextual_relevance");
-  const excluded = gone.filter((x) => x.retention_kind === "contextual_relevance");
-  const pending = motif.members.filter((x) => x.attribute_retained === null && (x.role === "attribute" || x.role === "context_concept"));
+  const removed = motif.members.filter((x) => x.attribute_retained === false);
+  const pending = motif.members.filter((x) => x.attribute_retained === null && x.role === "attribute");
   const links = motif.possible_links ?? [];
-  const reference = Object.entries(motif.reference_context ?? {});
+  const exploratory = motif.reference_context?.exploratory_mappings ?? [];
+  const outside = motif.relationships_to_recorded_concepts ?? [];
+  const rows = motif.edges.reduce((n, e) => n + (e.kg_edges?.length ?? 0), 0);
   const other = related.filter((r) => r.status !== "qualifying");
   const count = (role: string) => motif.members.filter((x) => x.role === role).length;
   return (
@@ -299,7 +298,7 @@ export function MotifSummary({ motif, reduced, related, onOpenMotif }: {
         ["Diagnosis records", count("diagnosis")],
         ["Diseases in the motif", motif.diseases?.length],
         ["Patient attributes", count("attribute")],
-        ["Context nodes", count("context_concept")],
+        ["Knowledge rows between members", rows],
         ["Reduced view", `${(reduced?.members.length ?? motif.reduced_member_ids.length)} of ${motif.members.length} members`],
         ["Relations", motif.relation_types.map(words).join(", ")],
       ]} />
@@ -308,10 +307,6 @@ export function MotifSummary({ motif, reduced, related, onOpenMotif }: {
         <ul className="plain">{removed.map((x) => (
           <li key={x.member_id}>{x.label}<div className="muted">{words(x.retention_reason)}
             {x.merged_into && ` → ${motif.members.find((y) => y.member_id === x.merged_into)?.label ?? ""}`}</div></li>))}</ul>
-      </Section>
-      <Section title="Excluded as not relevant (stays in the full motif)" count={excluded.length}>
-        <ul className="plain">{excluded.slice(0, 60).map((x) => (
-          <li key={x.member_id}>{x.label}<div className="muted">{words(x.retention_reason)}</div></li>))}</ul>
       </Section>
       <Section title="Pending retention decisions" count={pending.length}>
         <ul className="plain">{pending.slice(0, 60).map((x) => (
@@ -324,13 +319,11 @@ export function MotifSummary({ motif, reduced, related, onOpenMotif }: {
             {l.other_motif_ids.map((id) => <button key={id} className="link" onClick={() => onOpenMotif?.(id)}>open its motif</button>)}</li>))}
         </ul>
       </Section>
-      <Section title="Reference knowledge (not in the graph)" count={reference.reduce((n, [, v]) => n + v.length, 0)}>
-        {reference.map(([category, rows]) => (
-          <Section key={category} title={words(category)} count={rows.length}>
-            <div className="muted">{[...new Set(rows.map((r) => words(r.reason)))].join(" · ")}</div>
-            <p className="names">{rows.slice(0, 80).map((r) => r.label).join(", ")}{rows.length > 80 && " …"}</p>
-          </Section>
-        ))}
+      <Section title="Related concepts recorded outside this motif (knowledge, not members)" count={outside.length}>
+        <OutsideRelationships rows={outside} motif={motif} onOpenMotif={onOpenMotif} />
+      </Section>
+      <Section title="Exploratory mappings of the diagnosis (not used)" count={exploratory.length}>
+        <p className="names">{exploratory.map((r) => `${r.label} (${r.code})`).join(", ")}</p>
       </Section>
       <Section title="Evidence that did not qualify" count={other.length}>
         <ul className="plain">{other.slice(0, 40).map((r) => <RelationCard key={r.relation_id} r={r} />)}</ul>
@@ -363,7 +356,8 @@ export function Inspector({ node, edge, motif, reduced, relations, related, onOp
             </ul>
           </Section>
         )}
-        {!rels.length && !(edge.rows?.length) && <p className="note">{edge.kind === "context" ? "A knowledge-graph row. It says nothing about this patient." : "A structural link of the record."}</p>}
+        {edge.kind === "context" && <p className="note">A knowledge-graph row between two recorded concepts: a general biomedical relationship, not a statement about this patient.</p>}
+        {!rels.length && !(edge.rows?.length) && edge.kind !== "context" && <p className="note">A structural link of the record.</p>}
       </div>
     );
   }

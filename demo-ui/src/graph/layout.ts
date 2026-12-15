@@ -5,7 +5,7 @@ export interface Point { x: number; y: number; angle?: number }
 export type Layout = "radial" | "layered";
 
 const ORDER: Group[] = ["patient", "diagnosis", "disease", "related_disease", "medication", "measurement", "phenotype", "related",
-  "procedure", "results", "ctx_phenotype", "ctx_disease", "ctx_drug", "ctx_gene", "ctx_other"];
+  "procedure", "results"];
 
 const byGroup = (a: GNode, b: GNode) => ORDER.indexOf(a.group) - ORDER.indexOf(b.group) || a.label.localeCompare(b.label);
 const TAU = Math.PI * 2;

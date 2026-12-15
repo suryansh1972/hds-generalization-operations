@@ -337,3 +337,19 @@ def test_medrt_never_reads_the_drug_node_of_an_unaccepted_ingredient_nor_a_rever
     assert medrt_relations(a, _drug_product(False), src(umls=ConceptUmls(), kg=DrugKg())) == []
     other = Anchor("P", "UMLS:C_OTHER", None, "record_code", [fact("Condition/d", "condition")], set(), {"C_OTHER"})
     assert medrt_relations(other, _drug_product(True), src(umls=ConceptUmls(), kg=DrugKg())) == []
+
+
+def test_an_established_use_admits_without_qualifying_and_interaction_or_contraindication_never_admits():
+    from semgen.knowledge import DrugDiseaseAssociation
+    from semgen.relations import _established_use
+    from semgen.terminology import load_policy
+    pol = load_policy()
+
+    def row(rel, phase=None):
+        return DrugDiseaseAssociation(release_digest="x", drug="D", disease="M", relation=rel, row=0,
+                                      highest_clinical_trial_phase=phase)
+    assert _established_use(row("OFF_LABEL_USE"), "", pol)
+    assert _established_use(row("INDICATION", 4.0), "an indication without a label reference", pol)
+    assert not _established_use(row("INDICATION", 2.0), "an indication without a label reference", pol)   # investigational
+    assert not _established_use(row("CONTRAINDICATION", 4.0), "", pol)
+    assert not _established_use(row("SYNERGISTIC_INTERACTION", 4.0), "", pol)

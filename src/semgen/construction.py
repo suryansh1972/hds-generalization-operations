@@ -1,6 +1,7 @@
-"""Stage 5, knowledge-enriched motif construction: one connected subgraph per planned motif (``semgen.grouping``): one
-anchor disease, the recorded diseases that depend on it, the patient-grounded attributes of all of them, and typed
-OptimusKG context from every mapped member.
+"""Stage 5, patient-constrained motif construction: one connected subgraph per planned motif (``semgen.grouping``):
+one anchor disease, the recorded diseases that depend on it, the patient-grounded attributes of all of them, and the
+typed OptimusKG relationships among those members (``semgen.enrichment``). The patient record determines the nodes;
+knowledge only determines edges between them. No concept the patient has no record of is ever a member.
 
 A motif holds the patient, every diagnosis fact of each of its diseases, the disease concepts (``disease_role``
 ``anchor`` or ``related``, with the directed dependency edges among them), every attribute that has a qualifying
@@ -9,8 +10,9 @@ relation to any of them, and the members needed to show where each attribute cam
 - ``asserted``: what the record states (the patient, Conditions, Observations with their values, medication and
   procedure occurrences);
 - ``derived``: deterministic transformations of the record (a normative bucket, an HDS phenotype reading);
-- ``context``: external knowledge and terminology (the disease concepts, KG phenotypes reached through the HPO
-  hierarchy, every relation edge, every enrichment node and row).
+- ``context``: terminology and knowledge about recorded concepts (the disease concepts, every relation edge, every
+  OptimusKG row between two members). The HPO path through which a recorded phenotype reaches a disease annotation is
+  provenance of its relation record (``match``), never a node.
 
 A relation edge never becomes a patient assertion. A medication attribute is one member per canonical ingredient set
 (``components``) with every product representation (``products``) and event (``values``). An attribute that supports
@@ -31,6 +33,7 @@ from semgen.grouping import DIRECTED, MOTIF_DEFINITION_VERSION, Plan, _h, motif_
 from semgen.identification import IdentificationResult
 from semgen.model import _Frozen
 from semgen.provenance import annotate
+from semgen.refrange import OUT_OF_RANGE
 from semgen.relations import Anchor, RelationRecord, anchor_label
 from semgen.terminology import Terminology
 
@@ -44,8 +47,8 @@ class ConstructionError(Exception):
 
 class MotifMember(_Frozen):
     member_id: str
-    role: Literal["patient", "diagnosis", "disease_concept", "attribute", "observation", "bucket", "kg_phenotype",
-                  "context_measurement", "context_concept"]
+    role: Literal["patient", "diagnosis", "disease_concept", "attribute", "observation", "bucket",
+                  "context_measurement"]
     kind: str
     prov: Prov
     concept: str | None = None                # the resolved concept (KG id, SNOMED code, HPO id) or the ingredient set
@@ -64,11 +67,13 @@ class MotifMember(_Frozen):
     source_stay_ids: tuple[str | None, ...] = ()
     source_encounter_ids: tuple[str | None, ...] = ()
     mapping_status: str | None = None
-    supporting: tuple[str, ...] = ()          # relation ids
+    supporting: tuple[str, ...] = ()          # qualifying relation ids
+    related: tuple[str, ...] = ()             # relation ids that admit it without qualifying (an established use)
+    membership_basis: str = ""                # attribute: qualifying_relation / established_use / related_to_member
+    related_members: tuple[tuple[str, str], ...] = ()   # related_to_member: (member id, knowledge relation) it joins
     relation_types: tuple[str, ...] = ()
     temporal: dict[str, int] = {}
     values: tuple[dict, ...] = ()             # occurrences (value, unit, range, bucket / dose, route, stay, time)
-    context: dict = {}                        # context_concept: entity type, KG rows with full provenance
     attribute_retained: bool | None = None
     retention_kind: str = ""       # semantic_redundancy | contextual_relevance | review | '' when not removed
     retention_reason: str = ""
@@ -106,8 +111,10 @@ class PatientMotif(_Frozen):
     relation_types: tuple[str, ...]
     members: tuple[MotifMember, ...]
     edges: tuple[MotifEdge, ...]
-    enrichment: dict = {}                     # context by category, rows used / not used, availability
-    reference_context: dict = {}              # external rows not put in the graph, by category, with reason
+    enrichment: dict = {}                     # relationship retrieval: rows between members / to recorded concepts
+    relationships_to_recorded_concepts: tuple[dict, ...] = ()   # KG rows from a member to a concept recorded for
+    #                                           the patient outside this motif (annotations, never nodes)
+    reference_context: dict = {}              # exploratory mappings of a recorded diagnosis without a KG node
     recorded_context: dict = {}               # the diagnoses' encounters: references and counts (encounter_context)
     reduced_member_ids: tuple[str, ...] = ()
     reduced_qualifies: bool | None = None
@@ -194,37 +201,22 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
     by_attr: dict[tuple[str, str], list[tuple[str, RelationRecord]]] = defaultdict(list)
     for key in plan.diseases:
         for r in rels.get(key, ()):
-            if r.qualifies and r.attribute_kind != "disease":
+            if r.membership and r.attribute_kind != "disease":
                 by_attr[(r.attribute_kind, r.attribute_key)].append((key, r))
     supporting_tests: dict[tuple[str, str], str] = {}
-    for (kind, key), pairs in sorted(by_attr.items()):
-        rs = [r for _, r in pairs]
-        occ = sorted({fid for r in rs for fid in r.attribute_fact_ids})
+
+    def link(a: str, dk: str, r: RelationRecord) -> None:
+        d = dm[dk]
+        if r.match.startswith("hpo_descendant"):     # the HPO path stays in the relation record's match
+            edge(d, a, r.relation_type, "context", r.relation_id)
+        elif r.direction.endswith("->disease") or r.direction.startswith("other_disease"):
+            edge(a, d, r.relation_type, "context", r.relation_id)
+        else:
+            edge(d, a, r.relation_type, "context", r.relation_id)
+
+    def add_attribute(kind: str, key: str, occ: list[str], rs: list[RelationRecord], common: dict) -> str:
+        """One attribute member with every occurrence it stands for, reachable from the patient."""
         occ_facts = [facts[i] for i in occ if i in facts]
-        temporal: dict[str, int] = defaultdict(int)
-        for r in rs:
-            for k, v in r.temporal.items():
-                temporal[k] = max(temporal[k], v)
-        common = {"attribute_id": _h(mid, kind, key), "supporting": tuple(sorted({r.relation_id for r in rs})),
-                  "relation_types": tuple(sorted({r.relation_type for r in rs})),
-                  "temporal": dict(sorted(temporal.items())), "diseases": tuple(sorted({k for k, _ in pairs}))}
-
-        def link(a: str, dk: str, r: RelationRecord) -> None:
-            d = dm[dk]
-            if r.match.startswith("hpo_descendant"):
-                path = r.match.split(" via ", 1)[1].split(" > ")
-                prev = a
-                for anc in path:
-                    km = member(f"kg|{anc}", role="kg_phenotype", kind="phenotype", prov="context", concept=anc,
-                                label=terms.name(anc) or anc)
-                    edge(km, prev, "hpo_parent_of", "context")
-                    prev = km
-                edge(d, prev, r.relation_type, "context", r.relation_id)
-            elif r.direction.endswith("->disease") or r.direction.startswith("other_disease"):
-                edge(a, d, r.relation_type, "context", r.relation_id)
-            else:
-                edge(d, a, r.relation_type, "context", r.relation_id)
-
         if kind == "measurement_phenotype":
             obs = [facts[f.source_ref] for f in occ_facts if f.source_ref in facts]
             stays, encs = _stays(obs)
@@ -246,9 +238,7 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
                 edge(om, a, "interpreted_as", "derived")
                 if o.raw_codings:
                     supporting_tests[(o.raw_codings[0].system, o.raw_codings[0].code)] = a
-            for dk, r in pairs:
-                link(a, dk, r)
-            continue
+            return a
         stays, encs = _stays(occ_facts)
         extra: dict = {}
         if kind == "medication" and key in ident.attributes.products:
@@ -279,8 +269,27 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
                    source_fact_ids=tuple(occ), source_stay_ids=stays, source_encounter_ids=encs, **extra, **common)
         edge(p, a, {"medication": "has_medication_record", "procedure": "has_procedure"}.get(kind, "has_condition"),
              "asserted")
+        return a
+
+    for (kind, key), pairs in sorted(by_attr.items()):
+        rs = [r for _, r in pairs]
+        temporal: dict[str, int] = defaultdict(int)
+        for r in rs:
+            for k, v in r.temporal.items():
+                temporal[k] = max(temporal[k], v)
+        q_ids = sorted({r.relation_id for r in rs if r.qualifies})
+        common = {"attribute_id": _h(mid, kind, key), "supporting": tuple(q_ids),
+                  "related": tuple(sorted({r.relation_id for r in rs if not r.qualifies})),
+                  "membership_basis": "qualifying_relation" if q_ids else "established_use",
+                  "relation_types": tuple(sorted({r.relation_type for r in rs})),
+                  "temporal": dict(sorted(temporal.items())), "diseases": tuple(sorted({k for k, _ in pairs}))}
+        a = add_attribute(kind, key, sorted({fid for r in rs for fid in r.attribute_fact_ids}), rs, common)
         for dk, r in pairs:
             link(a, dk, r)
+    for (kind, key), (occ, via) in sorted(_related_attributes(members, ident, terms).items()):
+        add_attribute(kind, key, occ, [], {"attribute_id": _h(mid, kind, key), "membership_basis": "related_to_member",
+                                           "related_members": tuple(sorted(via)),
+                                           "relation_types": tuple(sorted({f"kg:{r}" for _, r in via}))})
     # longitudinal context: other measurements of a supporting test, never supporting evidence
     for (system, code), a in sorted(supporting_tests.items()):
         used = {fid for m in members.values() for fid in m.get("source_fact_ids", ())}
@@ -295,10 +304,9 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
                         source_stay_ids=stays, source_encounter_ids=encs, values=_obs_values(others, ident))
             edge(p, cm, "has_observation", "asserted")
             edge(cm, a, "same_test_as_supporting_observation", "derived")
-    enrichment, reference = enrich(members, member, edge, edges, dm, anchors, ident, terms, kg_version)
+    enrichment, outside = enrich(members, member, edge, edges, dm, anchors, ident, terms, kg_version)
     annotate(members.values(), {k: anchors[k].facts for k in plan.diseases}, ident, terms)
-    if exploratory := _exploratory(plan, anchors, terms):
-        reference = {**reference, "exploratory_mappings": exploratory}
+    reference = {"exploratory_mappings": exploratory} if (exploratory := _exploratory(plan, anchors, terms)) else {}
     built = [MotifMember.model_validate({k: (tuple(v) if isinstance(v, set) else v) for k, v in m.items()})
              for m in members.values()]
     built.sort(key=lambda m: (m.role, m.member_id))
@@ -306,6 +314,7 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
                                                   "kg_edges": tuple(e["kg_edges"])}) for e in edges.values()),
                        key=lambda e: (e.source, e.target, e.rel))
     _check_connected(p, built, out_edges, mid)
+    _check_qualifying_endpoints(plan, rels, built, mid)
     qualifying = {r.relation_type for k in plan.diseases for r in rels.get(k, ()) if r.qualifies}
     return PatientMotif(
         motif_id=mid, patient_id=anchor.patient_id, disease_key=anchor.key, disease_kg_id=anchor.kg_id,
@@ -320,7 +329,53 @@ def build_motif(plan: Plan, anchors: dict[str, Anchor], rels: dict[str, list[Rel
         source_stay_ids=_stays([f for k in plan.diseases for f in anchors[k].facts])[0],
         identification_policy_version=policy_version, knowledge_graph_version=kg_version,
         relation_types=tuple(sorted(qualifying)), members=tuple(built), edges=tuple(out_edges),
-        enrichment=enrichment, reference_context=reference)
+        enrichment=enrichment, relationships_to_recorded_concepts=tuple(outside), reference_context=reference)
+
+
+def _related_attributes(members: dict[str, dict], ident: IdentificationResult,
+                        terms: Terminology) -> dict[tuple[str, str], tuple[list[str], set[tuple[str, str]]]]:
+    """One hop between attributes, never recursive: a recorded medication or phenotype that is not yet a member, that an
+    OptimusKG therapeutic-use row (``enrichment.attribute_membership_relations``) joins to a medication or phenotype
+    attribute the motif already holds through its diseases. Only non-disease phenotypes (an out-of-range reading, a
+    symptom or finding Condition) join: a recorded disease is never drawn into another disease's motif. The row
+    itself becomes the edge in ``enrich``; the member supports no disease."""
+    kg = terms.kg
+    if kg is None:
+        return {}
+    allowed = set(terms.policy.section("enrichment")["attribute_membership_relations"])
+    attrs = ident.attributes
+    held = {(m["kind"], m["concept"]) for m in members.values() if m.get("role") == "attribute"}
+    phenotypes: dict[str, tuple[str, list[str]]] = {}         # HPO node -> (kind, occurrences), patient-grounded
+    for f, res, b in attrs.findings:
+        if res.accepted and res.kg_id and b in OUT_OF_RANGE:
+            phenotypes.setdefault(res.kg_id, ("measurement_phenotype", []))[1].append(f.fact_id)
+    for f, cls, res in attrs.conditions:
+        if cls in ("symptom", "finding") and res.accepted and res.kg_id and res.kg_id not in phenotypes:
+            phenotypes.setdefault(res.kg_id, ("symptom" if cls == "symptom" else "condition_phenotype", []))[1].append(
+                f.fact_id)
+    drugs: dict[str, list[str]] = defaultdict(list)          # KG drug -> recorded product keys
+    for key, (product, _occ) in attrs.products.items():
+        for i in product.ingredients:
+            if i.accepted and i.kg_id:
+                drugs[i.kg_id].append(key)
+    out: dict[tuple[str, str], tuple[list[str], set[tuple[str, str]]]] = {}
+    for m in sorted(members.values(), key=lambda m: m["member_id"]):
+        if m.get("role") != "attribute" or m.get("membership_basis") == "related_to_member":
+            continue
+        if m["kind"] == "medication":
+            for c in m.get("components") or ():
+                for row in kg.drug_phenotype_rows(c["kg_drug"]) if c.get("accepted") and c.get("kg_drug") else ():
+                    if row.relation in allowed and row.phenotype in phenotypes:
+                        kind, occ = phenotypes[row.phenotype]
+                        if (kind, row.phenotype) not in held:
+                            out.setdefault((kind, row.phenotype), (sorted(occ), set()))[1].add((m["member_id"], row.relation))
+        elif m["kind"] in ("measurement_phenotype", "symptom", "condition_phenotype") and kg.node(m["concept"] or ""):
+            for row in kg.phenotype_drug_rows(m["concept"]):
+                for key in drugs.get(row.drug, ()) if row.relation in allowed else ():
+                    if ("medication", key) not in held:
+                        occ = sorted(f.fact_id for f in attrs.products[key][1])
+                        out.setdefault(("medication", key), (occ, set()))[1].add((m["member_id"], row.relation))
+    return out
 
 
 def _exploratory(plan: Plan, anchors: dict[str, Anchor], terms: Terminology) -> list[dict]:
@@ -397,6 +452,17 @@ def _check_connected(root: str, members: list[MotifMember], edges: list[MotifEdg
     if not any(m.role == "attribute" for m in members) and not any(
             e.relation_ids and e.source in diseases and e.target in diseases for e in edges):
         raise ConstructionError(f"motif {mid}: no attribute and no dependency (only qualifying groups are constructed)")
+
+
+def _check_qualifying_endpoints(plan: Plan, rels: dict[str, list[RelationRecord]], members: list[MotifMember],
+                                mid: str) -> None:
+    """Every qualifying relation of a disease of the motif to a recorded attribute has that attribute, with every
+    occurrence the relation names, as a member: relationships established in identification are never left out."""
+    held = {fid for m in members if m.role == "attribute" for fid in m.source_fact_ids}
+    missing = sorted({r.relation_id for k in plan.diseases for r in rels.get(k, ())
+                      if r.membership and r.attribute_kind != "disease" and not set(r.attribute_fact_ids) <= held})
+    if missing:
+        raise ConstructionError(f"motif {mid}: qualifying relations whose attribute is not a member: {missing}")
 
 
 def construct(ident: IdentificationResult, terms: Terminology, *, policy_version: str,

@@ -1,8 +1,8 @@
 // A tiny synthetic run in the pipeline's output shape (invented ids and values, no patient data).
 const m = (member_id: string, role: string, kind: string, label: string, extra: object = {}) => ({
-  member_id, role, kind, label, prov: role === "context_concept" || role === "disease_concept" ? "context" : "asserted",
-  concept: member_id, attribute_retained: role === "attribute" || role === "context_concept" ? true : null,
-  retention_reason: role === "attribute" ? "no_removal_policy_for_kind" : "not_an_attribute", ...extra,
+  member_id, role, kind, label, prov: role === "disease_concept" ? "context" : "asserted",
+  concept: member_id, attribute_retained: role === "attribute" ? true : null,
+  retention_reason: role === "attribute" ? "unique_patient_information" : "not_an_attribute", ...extra,
 });
 const e = (source: string, target: string, rel: string, relation_ids: string[] = []) => ({ source, target, rel, prov: "context", relation_ids });
 
@@ -22,7 +22,7 @@ export const motif = {
   possible_links: [{ disease: "KG:D1", other: "KG:D7", other_label: "Other episode disease", relation_type: "SNOMED_is_a",
     direction: "disease->other_disease", reason: "recorded in different stays: the same episode cannot be established",
     relation_ids: ["r3"], other_motif_ids: ["mo7"] }],
-  reduced_member_ids: ["p", "dx", "d", "d2", "med", "o1", "o2", "x1"], reduced_qualifies: true,
+  reduced_member_ids: ["p", "dx", "d", "d2", "med", "med2", "o1", "o2"], reduced_qualifies: true,
   recorded_context: {
     version: "encounter-context-1", basis: "synthetic", stay_ids: ["s1"], diagnosis_occurrences_without_encounter: [],
     scopes: [{ encounter_id: "s1", stay_id: "s1", whole_stay: true, encounter_ids: ["s1", "s1b"], diagnosis_fact_ids: ["c1"] }],
@@ -30,12 +30,15 @@ export const motif = {
     events_by_attribution: { motif_diagnosis: { diagnosis: 1 }, supported: { medication: 1 }, encounter_membership: { diagnosis: 1, procedure: 1 } },
     supported_events_outside_scope: {}, derived_statement_ids: [], context_relation_ids: {},
   },
-  reference_context: { disease_genes: [{ kg_id: "g9", label: "GENE9", reason: "no_shared_clinical_evidence" }] },
+  reference_context: { exploratory_mappings: [{ kg_id: "D9", label: "Exploratory disease", code: "999", reason: "unconfirmed_hds_mapping_exploratory_only" }] },
+  relationships_to_recorded_concepts: [{ member: "med", category: "drug_diseases", relation: "INDICATION", class: "approved_indication",
+    label: "DRG-DIS", from: "a", to: "D7", basis: "recorded_outside_motif", sources: ["DRUG_CENTRAL"], temporal: { relation: "different_stays" },
+    other: { entity_type: "disease", kg_id: "D7", kg_label: "Other episode disease", recorded_as: ["Other episode disease"], held_by_motifs: ["mo7"] } }],
   members: [
     m("p", "patient", "Patient", "SYN-1"), m("dx", "diagnosis", "Condition", "Synthetic disease"),
     m("d", "disease_concept", "disease", "Synthetic disease", { disease_role: "anchor", disease_key: "KG:D1" }),
     m("d2", "disease_concept", "disease", "Related disease", { disease_role: "related", disease_key: "UMLS:C2" }),
-    m("x1", "context_concept", "drug", "Interactdrug", { context: { recorded_for_patient: ["Interactdrug (substance)"], held_by_motifs: ["mo7", "mo1"], basis: ["recorded_interaction"], kg_edges: [] } }),
+    m("med2", "attribute", "medication", "Interactdrug", { supporting: ["r1"], source_fact_ids: ["f2"] }),
     m("med", "attribute", "medication", "Synthdrug", { supporting: ["r1"], relation_types: ["INDICATION_broader_parent"],
       components: [{ code: "1", label: "Synthdrug", mapping: "equivalent" }],
       codings: [{ system: "http://snomed.info/sct", code: "1", source: "hds_added", relation: "ingredient_reading", eligibility: "reasoning", events: 1 },
@@ -47,23 +50,21 @@ export const motif = {
       values: [{ fact_id: "f", time: "2100-01-01", resource_type: "MedicationRequest", dose: 5, dose_unit: "mg", route: "PO" }] }),
     m("lab", "attribute", "measurement_phenotype", "Low platelets", { attribute_retained: false, merged_into: "d",
       retention_kind: "semantic_redundancy", retention_reason: "entailed_by_the_recorded_disease_definition" }),
-    m("x2", "context_concept", "drug", "Genericdrug", { attribute_retained: false, retention_kind: "contextual_relevance",
-      retention_reason: "generic_external_knowledge", context: { recorded_for_patient: [], kg_edges: [] } }),
     obs(1), obs(2),
-    m("g1", "context_concept", "gene", "GENE1", { context: { kg_edges: [{ label: "DIS-GEN", relation: "ASSOCIATED_WITH", from: "D1", to: "g1" }] } }),
   ],
   edges: [
     e("p", "dx", "has_diagnosis"), e("dx", "d", "resolves_to"), e("med", "d", "INDICATION_broader_parent", ["r1"]),
     e("p", "med", "has_medication_record"), e("p", "o1", "has_observation"), e("p", "o2", "has_observation"),
     e("o1", "lab", "interpreted_as"), e("o2", "lab", "interpreted_as"), e("d", "lab", "SNOMED_interprets"),
-    e("d", "g1", "kg:ASSOCIATED_WITH"), e("d", "x2", "kg:INDICATION"), e("d2", "d", "SNOMED_due_to", ["r2"]),
-    { ...e("med", "x1", "kg:SYNERGISTIC_INTERACTION"), kg_edges: [{ class: "interaction", seed_type: "medication", label: "DRG-DRG",
-      relation: "SYNERGISTIC_INTERACTION", from: "a", to: "b", detail: ["synthetic interaction text"] }] },
+    e("d2", "d", "SNOMED_due_to", ["r2"]), e("p", "med2", "has_medication_record"), e("med2", "d", "INDICATION_broader_parent", ["r1"]),
+    { ...e("med", "med2", "kg:SYNERGISTIC_INTERACTION"), kg_edges: [{ class: "interaction", seed_type: "medication", label: "DRG-DRG",
+      relation: "SYNERGISTIC_INTERACTION", from: "a", to: "b", basis: "member_interaction", detail: ["synthetic interaction text"],
+      exposure: { overlap: "overlap", basis: "recorded_administrations_coincide", administrations: [1, 1] } }] },
   ],
 };
 
 export const reduced = {
-  motif_id: "mo1", removed_member_ids: ["lab", "g1"],
+  motif_id: "mo1", removed_member_ids: ["lab"],
   members: motif.members.filter((x) => motif.reduced_member_ids.includes(x.member_id)),
   edges: [e("p", "dx", "has_diagnosis"), e("dx", "d", "resolves_to"), e("med", "d", "INDICATION_broader_parent", ["r1"]),
     e("o1", "d", "interpreted_as"), e("o2", "d", "interpreted_as")],

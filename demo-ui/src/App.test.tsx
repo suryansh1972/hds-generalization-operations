@@ -24,7 +24,7 @@ describe("app", () => {
     await openPatient();
     expect(screen.getByRole("img", { name: "graph" })).toBeTruthy();
     expect(screen.getByText("parent only")).toBeTruthy();
-    expect(screen.getByText("Other episode disease")).toBeTruthy();               // the possible link, not merged
+    expect(screen.getAllByText("Other episode disease").length).toBeGreaterThan(0);   // the possible link, not merged
     fireEvent.click(screen.getByRole("button", { name: "Synthdrug" }));
     expect(screen.getByText("broader support")).toBeTruthy();
     expect(screen.getByText("SNOMED CT 1")).toBeTruthy();                         // HDS code, apart from the record's
@@ -41,10 +41,10 @@ describe("app", () => {
     render(<App />);
     await openPatient();
     const graph = () => within(screen.getByRole("img", { name: "graph" }));
-    expect(graph().getByRole("button", { name: "GENE1" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Supported core" }));
-    expect(graph().queryByRole("button", { name: "GENE1" })).toBeNull();
-    expect(screen.getByText("GENE9")).toBeTruthy();
+    expect(graph().getByRole("button", { name: "Interactdrug" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Recorded concepts" }));
+    expect(graph().getByRole("button", { name: "Interactdrug" })).toBeTruthy();     // the same recorded nodes
+    expect(screen.getByText("Exploratory disease (999)")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Not qualified \(1\)/ }));
     expect(screen.getByText("Unsupported disease")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Patient map" }));
@@ -53,12 +53,14 @@ describe("app", () => {
     expect(graph().getByRole("button", { name: "Related disease" })).toBeTruthy();
   });
 
-  it("shows why an external concept is in the motif and where else the patient has it", async () => {
+  it("shows a member's relationships to concepts recorded outside the motif, never as nodes", async () => {
     render(<App />);
     await openPatient();
-    fireEvent.click(screen.getByRole("button", { name: "Interactdrug" }));
-    expect(screen.getByText(/recorded interaction/)).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "open motif" })).toHaveLength(1);       // the other motif, not this one
+    const graph = () => within(screen.getByRole("img", { name: "graph" }));
+    expect(graph().queryByRole("button", { name: "Other episode disease" })).toBeNull();
+    fireEvent.click(graph().getByRole("button", { name: "Synthdrug" }));
+    expect(screen.getByText(/Related concepts recorded outside this motif/)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "open its motif" })).toHaveLength(1);
   });
 
   it("opens a patient on the original record, before any motif, and links its diagnoses to the motif", async () => {

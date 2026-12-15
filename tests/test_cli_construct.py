@@ -46,9 +46,9 @@ def test_construct_writes_the_contract_files(world, tmp_path, capsys):
     line = capsys.readouterr().out.strip()
     assert line.startswith("patients=3 candidates=") and "patients_with_motifs=1" in line
     header = json.loads((out / "run_header.json").read_text())
-    assert header["claim"].startswith("research candidates") and header["policy_version"] == "motif-policy-4"
+    assert header["claim"].startswith("research candidates") and header["policy_version"] == "motif-policy-6"
     assert header["stages"] == ["patient_graph", "normative_bucketing", "terminology_reconciliation",
-                                "motif_identification", "enriched_motif_construction", "attribute_removal"]
+                                "motif_identification", "patient_constrained_motif_construction", "attribute_removal"]
     assert header["sources"]["relations_available"]["R4_snomed_disease_disease"] is False   # no --rf2: unavailable
     assert str(tmp_path) not in "".join((out / n).read_text() for n in FILES)                 # no local paths
 
@@ -204,8 +204,7 @@ def test_real_mimic_invariants(tmp_path, monkeypatch):
         assert attrs or any(rels[r]["qualifies"] for d in m["dependencies"] for r in d["relation_ids"])
         assert [d["role"] for d in m["diseases"]][0] == "anchor" and len(m["diseases"]) == len(
             [x for x in m["members"] if x["role"] == "disease_concept"])
-        ctx = {a["member_id"] for a in m["members"] if a["role"] == "context_concept"}
-        assert all(a["prov"] == "context" for a in m["members"] if a["member_id"] in ctx)
+        assert not any(a["role"] in ("context_concept", "kg_phenotype") for a in m["members"])   # record-only nodes
         assert m["claim"] == "research_candidate"
         assert len({m["motif_id"] for m in motifs}) == len(motifs)
     assert {x["evidence_class"] for x in rels.values() if x["qualifies"]} <= {"applicable_external",

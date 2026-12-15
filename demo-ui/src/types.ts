@@ -43,15 +43,17 @@ export interface Member {
   components?: any[];
   products?: any[];
   values?: any[];
-  context?: any;
   supporting?: string[];
+  related?: string[];                 // relations that admit it without qualifying (an established use)
+  membership_basis?: "qualifying_relation" | "established_use" | "related_to_member" | "";
+  related_members?: [string, string][];
   relation_types?: string[];
   source_fact_ids?: string[];
   mapping_status?: string | null;
   disease_role?: "anchor" | "related" | "";
   disease_key?: string;
   attribute_retained: boolean | null;
-  retention_kind?: "semantic_redundancy" | "contextual_relevance" | "review" | "";
+  retention_kind?: "semantic_redundancy" | "review" | "";
   retention_reason: string;
   merged_into?: string | null;
   information?: any;
@@ -66,7 +68,7 @@ export interface Edge {
   prov: Prov;
   relation_ids?: string[];
   transferred_from?: string[];
-  kg_edges?: any[];           // the knowledge rows behind an enrichment edge or a supported pair
+  kg_edges?: any[];           // the OptimusKG rows between two members (a knowledge edge or a supported pair)
 }
 
 export interface GroupDisease {
@@ -117,8 +119,9 @@ export interface Motif {
   relation_types: string[];
   members: Member[];
   edges: Edge[];
-  enrichment?: any;
-  reference_context?: Record<string, any[]>;
+  enrichment?: any;                                   // relationship retrieval counts
+  relationships_to_recorded_concepts?: RecordedRelationship[];   // rows to concepts recorded outside the motif
+  reference_context?: Record<string, any[]>;          // exploratory mappings only
   reduced_member_ids: string[];
   reduced_qualifies: boolean | null;
   recorded_context?: RecordedContext;  // the diagnoses' encounters: references and counts, never members
@@ -244,4 +247,14 @@ export interface Run {
   derived: Map<string, Derived[]>;       // patient -> every derived statement of the coded build
   context: (patient: string) => PatientContext | null;   // patient -> recorded events (parsed when first asked for)
   patterns: Map<string, ContextPattern[]>;                // patient -> context-only patterns and unresolved records
+}
+
+/** an OptimusKG row from a motif member to a concept recorded for the patient outside the motif: an annotation,
+ *  never a node of the motif */
+export interface RecordedRelationship {
+  member: string; category: string; relation: string; class: string; direction?: string; basis: string;
+  other: { entity_type: string; kg_id: string; kg_label: string; recorded_as: string[]; held_by_motifs: string[] };
+  temporal?: { relation: string }; exposure?: { overlap: string; basis: string }; sources?: string[]; row?: number;
+  membership?: { category: "contextual" | "other_pattern" | "inapplicable_or_unresolved"; reason: string };
+  [k: string]: any;
 }

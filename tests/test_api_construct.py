@@ -190,7 +190,7 @@ def test_config_reports_policy_and_sources(engine, world, tmp_path, loaded):
     _, c = make_client(engine, world, tmp_path, knowledge=loaded)
     with c:
         cfg = c.get("/v1/config").json()
-        assert cfg["motif_policy"]["version"] == "motif-policy-4"
+        assert cfg["motif_policy"]["version"] == "motif-policy-6"
         assert cfg["sources"] == {"snomed": "not_configured", "concept_model": "not_configured",
                                   "optimuskg": "loaded", "umls_index": "loaded", "mayo": "not_configured"}
 

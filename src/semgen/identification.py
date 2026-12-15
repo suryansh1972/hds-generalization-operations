@@ -110,6 +110,19 @@ def _record_key(t: Terminology, f: Fact) -> str:
     return "CODE:" + "+".join(f"{s}|{c}" for s, c in codes) if codes else f"FACT:{f.fact_id}"
 
 
+def _broader_by_node(terms: Terminology, f: Fact, res: Resolution) -> dict[str, str]:
+    """HDS codes of a diagnosis that UMLS could not compare with the record concept (``unconfirmed``: UMLS lists no
+    SNOMED CT code for it) but that name the concept of the disease node already accepted as ``kg_broader`` (UMLS
+    states that node's concept a parent / broader concept of the record's). Such a code is verified broader by the same
+    evidence that accepted the node: the diagnosis is a kind of it, nothing more (never equivalence or definitions)."""
+    if not (res.accepted and res.relation == "kg_broader" and res.kg_id and terms.kg is not None):
+        return {}
+    node = terms.kg.node(res.kg_id)
+    concepts = set(node.umls_cuis if node else ())
+    return {a.code: res.kg_id for a in terms.assess_codes(f) if a.relation == "unconfirmed"
+            and (named := terms.cuis((("SNOMEDCT_US", a.code),))) and named <= concepts}
+
+
 def _one_ingredient(found: list[Resolution]) -> Resolution:
     """The resolution that stands for one canonical ingredient across its recorded occurrences: the accepted one when
     every accepted occurrence names the same drug node; none when they disagree (never picked)."""
@@ -205,7 +218,9 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
         diseases=[(f, tuple(c for c, _ in terms.snomed_codes(f))) for f in conditions
                   if classes[f.fact_id].condition_class == "disease"],
         products=products, ingredient_cuis=ing_cuis, procedures=dict(procedures),
-        encounters=record.encounters)
+        encounters=record.encounters, finding_checks=checks,
+        condition_codes={f.fact_id: terms.snomed_codes(f) for f in conditions
+                         if classes[f.fact_id].condition_class in ("symptom", "finding")})
 
     diseases_ = [f for f in conditions if classes[f.fact_id].condition_class == "disease"]
     concepts_of: dict[str, set[str]] = defaultdict(set)        # KG node -> the record concepts mapped to it
@@ -235,9 +250,12 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
             cuis |= set(node.umls_cuis if node else ())
         snomed = {c for f in fs for c, _ in terms.snomed_codes(f)}
         record_cuis = {cui for f in fs if (cui := terms.concept(terms.record_codes(f))) is not None}
+        by_node = {c: n for f in fs for c, n in _broader_by_node(terms, f, disease_res[f.fact_id]).items()
+                   if c not in snomed}
         anchors.append(Anchor(record.patient_id, key, kg_id, "+".join(maps), sorted(fs, key=lambda f: f.fact_id),
                               snomed, cuis, record_cuis,
-                              broader={c for f in fs for c in terms.broader_codes(f)} - snomed))
+                              broader=({c for f in fs for c in terms.broader_codes(f)} | set(by_node)) - snomed,
+                              broader_by_node=by_node))
     relations = [r for a in anchors for r in relations_for(a, attrs, src)]
     qualifying = sorted({r.disease_key for r in relations if r.qualifies})
     supported = {r.disease_key for r in relations if r.qualifies and r.attribute_kind != "disease"}
@@ -250,7 +268,7 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
         if not bare:
             break
         relations = [r.model_copy(update={
-            "qualifies": False, "status": "contextual", "evidence_class": "not_qualifying",
+            "qualifies": False, "membership": False, "status": "contextual", "evidence_class": "not_qualifying",
             "reason": "no patient-grounded support in the group: a hierarchy alone is not a pattern"})
             if r.relation_id in bare else r for r in relations]
     by_status: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
@@ -317,7 +335,7 @@ def identify(record: Record, terms: Terminology, src: Sources, *, mayo: MayoSour
             if by_key[k].kg_id:
                 held["disease"].setdefault(by_key[k].kg_id or "", set()).add(mid)
         for rel in relations:
-            if rel.disease_key not in gp.diseases or not rel.qualifies or rel.attribute_kind == "disease":
+            if rel.disease_key not in gp.diseases or not rel.membership or rel.attribute_kind == "disease":
                 continue
             if rel.attribute_kind == "medication" and rel.attribute_key in products:
                 for ing in products[rel.attribute_key][0].ingredients:

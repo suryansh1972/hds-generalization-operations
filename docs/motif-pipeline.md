@@ -1,7 +1,7 @@
-# Patient motif pipeline: implemented behaviour (2026-12-07, policy motif-policy-4, grouping `patient-disease-group-1`)
+# Patient motif pipeline: implemented behaviour (2026-12-14, policy motif-policy-5, grouping `patient-disease-group-1`)
 
-Research POC. Motifs are research candidates supported by external knowledge and terminology, not clinically validated
-findings. This document describes the code; `README.md` has the relation, enrichment and removal tables. Concept lifting,
+Research POC. Motifs are research candidates built from recorded concepts and related by knowledge and terminology, not
+clinically validated findings. This document describes the code; `README.md` has the relation, retrieval and removal tables. Concept lifting,
 aggregation, deletion and lattice enumeration of earlier versions were removed.
 
 ## Definitions
@@ -22,9 +22,9 @@ aggregation, deletion and lattice enumeration of earlier versions were removed.
   never group.
 - **Motif**: the patient-grounded core (patient, diagnoses, one `disease_concept` per group disease with
   `disease_role` anchor / related, dependency edges, every attribute with a qualifying relation to any group disease,
-  their observations and buckets, the relation edges) plus typed OptimusKG context from every mapped member (`enrichment`). Members carry
-  `prov`: `asserted` (recorded), `derived` (bucket, HDS reading), `context` (external knowledge or terminology).
-  Enrichment edges are named `kg:<relation>` and are always `context`.
+  their observations and buckets, the relation edges) plus the typed OptimusKG rows between those members (`enrichment`). Members carry
+  `prov`: `asserted` (recorded), `derived` (bucket, HDS reading), `context` (a recorded diagnosis's concept). No member
+  is a concept the patient has no record of. Knowledge edges are named `kg:<relation>` and are always `context`.
 
 ## Stages (`semgen.pipeline.run_construct`; the CLI and `POST /v1/construct` both call it)
 
@@ -43,17 +43,18 @@ aggregation, deletion and lattice enumeration of earlier versions were removed.
    salt / ester may use its SNOMED base substance unless the graph distinguishes forms of that base.
 4. **Identification** (`relations`, `identification`): medications grouped by canonical ingredient set; R1–R8 plus
    the contextual-only relations; each record has `status`, `reason` and `definitional`.
-5. **Construction** (`construction`, `enrichment`, `knowledge`): the core as above; one hop of typed context from every
-   disease, medication and phenotype member (rows carry `seed_type`, `class`, sources), **conditioned on the record**: active when
-   the far end is a member or recorded elsewhere (a disease node is recorded when it states the same verified UMLS concept; interactions: members, or a recorded partner whose recorded administrations overlap), shared by ≥ 2 distinct
-   members, or informative single-member context; everything else is `reference_context` with its reason. Existing members are
-   connected, not duplicated; shared genes by `G(d) ∩ (G(m) ∪ G(p))`. Enrichment never changes a candidate's status.
-6. **Attribute removal** (`retention`): semantic redundancy (definitional, exact-duplicate, hierarchical-context; each removal
-   names its stand-in, the reduced projection transfers edges, relation records and knowledge rows there) and, separately,
-   contextual relevance of external concepts (`retention_kind`; no stand-in, the concept stays in the full motif and the
-   reference knowledge), review records, frequency-informed review. No source record is lost.
+5. **Patient-constrained construction** (`construction`, `enrichment`, `knowledge`, `encounter_context`): the core as
+   above; one hop of typed rows from every disease, medication and phenotype member (and a gene only if recorded; rows carry
+   `seed_type`, `class`, sources, timing). The far end decides: a member (a disease node counts when it states the same
+   verified UMLS concept) → an edge between members; a concept recorded outside the motif → an annotation
+   (`relationships_to_recorded_concepts`); otherwise counted in `not_recorded` only. Interaction partners outside the motif
+   need recorded overlapping administrations. Knowledge never adds a node or changes a candidate's status.
+6. **Attribute removal** (`retention`): semantic redundancy only: a derived label entailed by the recorded disease's
+   definition (its observations stay) and a derived phenotype equivalent to a recorded Condition; each removal names its
+   stand-in and the reduced projection transfers edges and relation records there. Recorded attributes are never removed;
+   frequency informs review only. No source record is lost.
 
 ## Not done, by design
 
 No primary motif, ranking or maximum; no concept lifting, merging, motif aggregation or deletion; no multi-hop paths,
-co-occurrence evidence, embeddings or LLM inference; no hardcoded disease-specific rules.
+co-occurrence evidence, unrecorded KG nodes, embeddings or LLM inference; no hardcoded disease-specific rules.

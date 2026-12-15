@@ -165,3 +165,29 @@ def test_a_broader_knowledge_graph_node_never_makes_two_different_diagnoses_one(
     assert {c.disease_kg_id for c in p.candidates} == {"MONDO_DM"}                      # still used for knowledge
     assert len({c.disease_label for c in p.candidates}) > 1                              # named by the record
     assert not [r for r in p.relations if r.relation_type == "SNOMED_same_concept"]
+
+
+def test_a_code_naming_the_accepted_broader_node_relates_the_diagnosis_upward_only(tmp_path_factory):
+    """E10.9 has no SNOMED CT code in UMLS, so its HDS code T1DM stays ``unconfirmed``; the node it resolves to
+    (MONDO_T1DM, kg_broader: UMLS PAR) is that code's concept, so the diagnosis is a kind of T1DM and of its ancestors.
+    Diabetes is recorded: a subtype link. Type 2 diabetes is recorded too: a sibling, never linked."""
+    pid = "SYN-B"
+    patient = [pid, [D.encounter("H", pid, "2100-01-01T00:00:00+00:00", "2100-01-05T00:00:00+00:00"),
+                     D.condition("b1", pid, "H", [D.coding(D.ICD10, "E10.9")], [D.added(D.SCT, D.T1DM, "MONDO_T1DM")]),
+                     D.condition("b2", pid, "H", [D.coding(D.SCT, D.DM)]),
+                     D.condition("b3", pid, "H", [D.coding(D.SCT, D.T2DM)]),
+                     D.procedure("pb", pid, "H", D.PROC_DM, "2100-01-02T08:00:00+00:00")]]
+    [p] = run_world(tmp_path_factory, [patient]).patients
+    by_fact = {c.diagnosis_fact_ids[0]: c for c in p.candidates}
+    t1, dm, t2 = by_fact["Condition/b1"], by_fact["Condition/b2"], by_fact["Condition/b3"]
+    assert t1.disease_mapping == "kg_broader" and t1.anchor_of and t1.anchor_of[0] in dm.related_in
+    m = next(m for m in p.motifs if m.disease_key == t1.disease_key)
+    [dep] = m.dependencies
+    assert (dep["dependent"], dep["cause"], dep["category"]) == (t1.disease_key, dm.disease_key, "subtype")
+    assert "names the concept of the accepted node MONDO_T1DM" in dep["evidence"][0]
+    assert t2.disease_key not in {d["key"] for d in m.diseases}                 # a common ancestor relates nothing
+    assert not [r for r in p.relations if r.disease_key == t1.disease_key and r.attribute_kind == "disease"
+                and r.relation_type == "SNOMED_same_concept"]                      # upward only, never equivalence
+    diag = next(x for x in m.members if x.role == "diagnosis" and x.source_fact_ids == ("Condition/b1",))
+    assert ("hds_added", D.T1DM, "unconfirmed", "exploratory") in {
+        (c["source"], c["code"], c["relation"], c["eligibility"]) for c in diag.codings}   # stage 3 output unchanged

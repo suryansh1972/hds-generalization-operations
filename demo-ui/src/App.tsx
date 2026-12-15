@@ -294,7 +294,7 @@ export default function App() {
                              options={[...(record ? [["record", "Original record"] as [Mode, string]] : []), ["motif", "Motif"], ["map", "Patient map"]]} />
                   {mode === "motif" && (
                     <Segmented label="view" value={view} onChange={(v) => { setView(v); clear(); }}
-                               options={[["core", "Supported core"], ["context", "Recorded context"], ["enriched", "External knowledge"], ["reduced", "Reduced"]]} />
+                               options={[["core", "Recorded concepts"], ["enriched", "Knowledge relationships"], ["context", "Recorded context"], ["reduced", "Reduced"]]} />
                   )}
                   {(mode === "map" || (mode === "motif" && view !== "context")) && <Segmented label="layout" value={layout} onChange={setLayout} options={[["radial", "Radial"], ["layered", "Layered"]]} />}
                   {mode === "motif" && view !== "context" && (
@@ -325,17 +325,15 @@ export default function App() {
                 {graph && <div className="legend">
                   {legend.map((g) => (
                     <button key={g} className={hidden.has(g) ? "off" : ""} aria-pressed={!hidden.has(g)} onClick={() => toggle(g)}>
-                      <i className={g.startsWith("ctx_") ? "ring" : ""} style={{ "--node": GROUPS[g].color } as React.CSSProperties} />{GROUPS[g].label}
+                      <i style={{ "--node": GROUPS[g].color } as React.CSSProperties} />{GROUPS[g].label}
                     </button>
                   ))}
                   <span className="grow" />
-                  {mode === "motif" && view !== "core" && <span><i className="ring recorded" />also recorded for this patient</span>}
                   {mode === "motif" && graph?.nodes.some((n) => n.pending) && <span><i className="dot pending" />pending decision (kept, not accepted)</span>}
                   <span><i className="line support" />support / dependency</span>
                   <span><i className="line broader" />parent-disease support</span>
-                  <span><i className="line context" />external knowledge</span>
+                  <span><i className="line context" />knowledge relationship between recorded concepts (OptimusKG)</span>
                   {view !== "reduced" && mode === "motif" && <span><i className="dot removed" />redundant: removed in reduced</span>}
-                  {view !== "reduced" && mode === "motif" && <span><i className="dot excluded" />not relevant: excluded in reduced</span>}
                   {mode === "map" && <span><i className="line possible" />possible link (episode not established)</span>}
                 </div>}
               </main>
