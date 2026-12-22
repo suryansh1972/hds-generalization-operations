@@ -18,8 +18,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
-from semgen.construction import ConstructionError
-from semgen.fhir import FhirError
+from semgen.construction.construct import ConstructionError
+from semgen.ingestion.fhir import FhirError
 from semgen.pipeline import ConstructRunError
 
 _DONE = {"succeeded", "failed"}
@@ -57,8 +57,7 @@ class Job:
 
     def to_json(self) -> dict:
         out: dict[str, Any] = {"job_id": self.id, "kind": self.kind, "status": self.status,
-                               "patients": self.params["patients"],
-                               "retention_reviews": self.params["retention_reviews"], "error": self.error}
+                               "patients": self.params["patients"], "error": self.error}
         if self.finished is not None:
             out["elapsed_seconds"] = round(self.finished - self.submitted, 3)
         if self.result is not None:

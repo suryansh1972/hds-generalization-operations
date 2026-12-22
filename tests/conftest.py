@@ -10,7 +10,7 @@ os.environ.setdefault("SEMGEN_CACHE_DIR", tempfile.mkdtemp(prefix="semgen-test-c
 
 import pytest
 
-from semgen.snomed import default_rf2_dir, load_rf2
+from semgen.terminology.snomed import default_rf2_dir, load_rf2
 
 # Fake concept constants live in tests.support.fake_snomed; re-exported here.
 from tests.support.fake_snomed import (  # noqa: F401

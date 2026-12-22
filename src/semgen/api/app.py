@@ -8,10 +8,9 @@ The knowledge resources are opened once, in a background thread at startup; each
 ``loaded`` or ``failed: <reason>``. ``/ready`` is 503 while a configured one is loading or failed (a configured
 source is never silently dropped).
 
-``POST /v1/construct`` body: ``{"patients": ["<patient id>", ...] | null, "retention_reviews": [...] | null}``.
-``patients`` null runs every patient of the coded build; an id without a bundle, a duplicate id or an invalid
-review is 422. The result (``GET /v1/jobs/{id}/result``) has the sections ``run_header``, ``patients``,
-``candidates``, ``diagnoses``, ``motifs``, ``reduced_motifs``, ``relations``, ``mappings``, ``references`` and
+``POST /v1/construct`` body: ``{"patients": ["<patient id>", ...] | null}``.
+``patients`` null runs every patient of the coded build; an id without a bundle or a duplicate id is 422. The result (``GET /v1/jobs/{id}/result``) has the sections ``run_header``, ``patients``,
+``candidates``, ``diagnoses``, ``motifs``, ``relations``, ``mappings``, ``references`` and
 ``report``.
 
 Exposure. There is no authentication. The construct route is served on loopback only, and this is enforced:
@@ -25,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import hashlib
 import ipaddress
 import json
 from collections.abc import AsyncIterator, Callable
@@ -49,17 +47,16 @@ from litestar.status_codes import (
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from semgen.api.jobs import ConstructResult, JobLimitExceeded, JobStore
-from semgen.concept_model import load_concept_model
-from semgen.export import construct_documents, construct_header, construct_summary, semgen_version
-from semgen.fhir import CodedBuild, FhirError
-from semgen.knowledge import OptimusKG
+from semgen.bucketing.refrange import open_mayo
+from semgen.ingestion.fhir import CodedBuild, FhirError
+from semgen.knowledge.optimuskg import OptimusKG
 from semgen.pipeline import ConstructSources, run_construct
-from semgen.refrange import open_mayo
-from semgen.retention import RetentionReview, load_reviews
+from semgen.reporting.export import construct_documents, construct_header, construct_summary, semgen_version
 from semgen.settings import ConfigError, Settings
-from semgen.snomed import load_rf2
-from semgen.terminology import load_policy
-from semgen.umls import UmlsIndex
+from semgen.terminology.concept_model import load_concept_model
+from semgen.terminology.reconciliation import load_policy
+from semgen.terminology.snomed import load_rf2
+from semgen.terminology.umls import UmlsIndex
 
 
 @dataclass(frozen=True)
@@ -89,13 +86,11 @@ def is_loopback(host: str | None) -> bool:
 
 
 class ConstructIn(BaseModel):
-    """Patient ids of the server-configured coded build (null: all) and optional reviewed retention
-    decisions."""
+    """Patient ids of the server-configured coded build (null: all)."""
 
     model_config = ConfigDict(extra="forbid")
 
     patients: list[str] | None = None
-    retention_reviews: list[RetentionReview] | None = None
 
 
 def _jobs(state: State) -> JobStore:
@@ -122,8 +117,6 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict:
 @dataclass(frozen=True)
 class _ConstructInput:
     patients: list[str] | None
-    reviews: dict[tuple[str, str], RetentionReview] | None
-    reviews_sha256: str | None
 
 
 def _parse_construct(raw: bytes, max_patients: int, available: list[str]) -> _ConstructInput:
@@ -148,12 +141,7 @@ def _parse_construct(raw: bytes, max_patients: int, available: list[str]) -> _Co
             seen[pid] = i
         if unknown := sorted(set(req.patients) - set(available)):
             raise bad(f"patients: {len(unknown)} id(s) have no bundle in the coded build")
-    reviews, sha = None, None
-    if req.retention_reviews is not None:
-        rows = [r.model_dump(mode="json") for r in req.retention_reviews]
-        reviews = load_reviews(rows)
-        sha = hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return _ConstructInput(req.patients, reviews, sha)
+    return _ConstructInput(req.patients)
 
 
 def _loaded(sources: dict[str, tuple[Any, str]]) -> dict[str, Any]:
@@ -255,13 +243,12 @@ async def construct(request: Request, state: State, jobs: NamedDependency[JobSto
     sources = ConstructSources(fhir_coded=Path(settings.fhir_coded_dir), kg=res.get("optimuskg"),
                                umls=res.get("umls_index"), hierarchy=res.get("snomed"),
                                concept_model=res.get("concept_model"), mayo=res.get("mayo"), policy=state["policy"])
-    params = {"patients": len(inp.patients) if inp.patients is not None else len(available),
-              "retention_reviews": inp.reviews_sha256}
+    params = {"patients": len(inp.patients) if inp.patients is not None else len(available)}
 
     def run() -> ConstructResult:
-        result = run_construct(sources, inp.patients, inp.reviews)
+        result = run_construct(sources, inp.patients)
         header = construct_header(result, patient_filter=inp.patients,
-                                  kg=sources.kg.snapshot if sources.kg else None, reviews_sha256=inp.reviews_sha256)
+                                  kg=sources.kg.snapshot if sources.kg else None)
         body = json.dumps(construct_documents(result, header), sort_keys=True, separators=(",", ":"),
                           ensure_ascii=True, allow_nan=False).encode()
         return ConstructResult(body, construct_summary(result))
@@ -329,6 +316,6 @@ def create_app(*, settings: Settings | None = None, limits: ApiLimits | None = N
         exception_handlers={ConfigError: _error_handler},
         request_max_body_size=limits.max_body_bytes,
         openapi_config=OpenAPIConfig(title="semgen", version=semgen_version(),
-                                     description="Knowledge-enriched clinical patient motifs and attribute removal"),
+                                     description="Disease-centred clinical patient motifs from knowledge-relationship matching"),
         debug=debug,
     )

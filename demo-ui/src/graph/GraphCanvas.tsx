@@ -4,15 +4,16 @@ import { GROUPS, shortLabel, type GEdge, type GNode, type Graph } from "./build"
 import { layered, radial, type Layout, type Point } from "./layout";
 
 const RADIUS: Record<string, number> = { patient: 17, disease: 15, related_disease: 13, diagnosis: 9, medication: 10, measurement: 10,
-  phenotype: 10, related: 10, procedure: 10, results: 8 };
+  phenotype: 10, procedure: 10, results: 8 };
 interface Transform { x: number; y: number; k: number }
 
-export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, onSelect, onOpen }: {
+export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, labelKnowledge = true, onSelect, onOpen }: {
   graph: Graph;
   layout: Layout;
   selected: string | null;
   query: string;
   showEdgeLabels: boolean;
+  labelKnowledge?: boolean;       // always name the knowledge arrows (a motif); off on the busy patient map
   onSelect: (node: GNode | null, edge: GEdge | null) => void;
   onOpen?: (node: GNode) => void;
 }) {
@@ -31,9 +32,9 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, on
     if (!pts.length) return;
     const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
     const pad = layout === "radial" ? 170 : 130;
-    const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad + (layout === "layered" ? 190 : 0);
+    const minX = Math.min(...xs) - pad, maxX = Math.max(...xs) + pad + (layout === "layered" ? 280 : 0);
     const minY = Math.min(...ys) - pad / 2, maxY = Math.max(...ys) + pad / 2;
-    const k = Math.min(1.25, size.w / (maxX - minX), size.h / (maxY - minY));
+    const k = Math.min(1.6, size.w / (maxX - minX), size.h / (maxY - minY));
     setT({ k, x: size.w / 2 - (k * (minX + maxX)) / 2, y: size.h / 2 - (k * (minY + maxY)) / 2 });
   }, [base, size, layout]);
 
@@ -99,8 +100,12 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, on
     if (d && d.dist < 4 && d.id === null) onSelect(null, null);
   };
 
+  // when the whole motif is fitted into a small canvas, text and nodes keep a readable size on screen
+  const inv = Math.min(2.2, Math.max(1, 1 / t.k));
   const dim = (id: string) => (near ? !near.has(id) : found ? !found.has(id) : false);
   const detailed = t.k > 0.42 || graph.nodes.length < 40;
+  // statements between members are named on the graph only while there are few of them (else on hover / selection)
+  const nameBetween = graph.edges.filter((e) => e.kind === "between").length <= 2;
 
   return (
     <div className="canvas" ref={box} onPointerDown={(e) => down(e, null)} onPointerMove={move} onPointerUp={up}
@@ -117,31 +122,46 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, on
             const lit = near ? near.has(e.source) && near.has(e.target) : false;
             const faded = near ? !lit : found ? !(found.has(e.source) || found.has(e.target)) : false;
             const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-            const path = layout === "layered"
+            // the name sits near the attribute end, where the arrows have spread apart
+            const t = e.kind === "support" ? (b.x >= a.x ? 0.74 : 0.26) : 0.5, u = 1 - t;
+            const tag = layout === "layered"
+              ? { x: u ** 3 * a.x + 3 * u * u * t * mid.x + 3 * u * t * t * mid.x + t ** 3 * b.x, y: u ** 3 * a.y + 3 * u * u * t * a.y + 3 * u * t * t * b.y + t ** 3 * b.y }
+              : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+            // two members sit in one column: their statement is an arc to the right, past the labels; wider spans arc further
+            const arc = e.kind === "between" && layout === "layered" ? Math.min(400, 290 + 0.3 * Math.abs(b.y - a.y)) : 0;
+            const path = arc
+              ? `M${a.x},${a.y} C${Math.max(a.x, b.x) + arc},${a.y} ${Math.max(a.x, b.x) + arc},${b.y} ${b.x},${b.y}`
+              : layout === "layered"
               ? `M${a.x},${a.y} C${mid.x},${a.y} ${mid.x},${b.y} ${b.x},${b.y}`
               : `M${a.x},${a.y} L${b.x},${b.y}`;
+            if (arc) Object.assign(tag, { x: Math.max(a.x, b.x) + 0.75 * arc, y: mid.y + 4 });
             return (
               <g key={e.id} className={`edge ${e.kind}${lit ? " lit" : ""}${faded ? " faded" : ""}`}>
-                <path d={path} markerEnd={e.directed ? "url(#arrow)" : undefined} />
+                <path d={path} markerEnd={e.directed ? "url(#arrow)" : undefined} vectorEffect="non-scaling-stroke" />
+                {e.also && <path d={path} className="also" transform={`translate(0 ${4 * inv})`} vectorEffect="non-scaling-stroke" />}
                 <path d={path} className="hit" onPointerDown={(ev) => ev.stopPropagation()}
                       onClick={() => onSelect(null, e)}><title>{e.label}</title></path>
-                {(showEdgeLabels || selected === e.id) && !faded && detailed && (e.kind === "support" || e.kind === "broader" || e.directed || selected === e.id) && (
-                  <text x={mid.x} y={mid.y - 3} textAnchor="middle">{shortLabel(e.label, 40)}</text>
+                {(showEdgeLabels || (labelKnowledge && (e.kind === "support" || e.kind === "link" || (e.kind === "between" && nameBetween))) || selected === e.id || (lit && hover !== null)) && !faded && detailed && (
+                  <text x={tag.x} y={tag.y - 5 * inv} textAnchor="middle" style={{ fontSize: `${10.5 * inv}px` }}>{shortLabel(e.label, 40)}</text>
+                )}
+                {e.also && !faded && detailed && (
+                  <text className="also" x={tag.x} y={tag.y + 13 * inv} textAnchor="middle" style={{ fontSize: `${10 * inv}px` }}>+ {shortLabel(e.also.join(", "), 36)}</text>
                 )}
               </g>
             );
           })}
           {graph.nodes.map((n) => {
-            const p = at(n.id), r = RADIUS[n.group] ?? 8;
+            const p = at(n.id), r = (RADIUS[n.group] ?? 8) * Math.min(inv, 1.6);
             const hub = (n.group === "disease" || n.group === "related_disease") && n.ring === 0 || n.group === "patient";
             const rotate = layout === "radial" && !hub && p.angle !== undefined;
             const left = p.angle !== undefined && Math.cos(p.angle) < 0;
             const deg = rotate ? (p.angle! * 180) / Math.PI + (left ? 180 : 0) : 0;
-            const anchor = hub && layout === "radial" ? "middle" : left ? "end" : "start";
+            const under = layout === "layered" && ["patient", "diagnosis", "disease", "related_disease"].includes(n.group);
+            const anchor = (hub && layout === "radial") || under ? "middle" : left ? "end" : "start";
             const dx = anchor === "middle" ? 0 : left ? -(r + 6) : r + 6;
             return (
               <g key={n.id} transform={`translate(${p.x},${p.y})`} tabIndex={0} role="button" aria-label={n.label}
-                 className={`node${n.removed ? " removed" : ""}${n.pending ? " pending" : ""}${selected === n.id ? " selected" : ""}${dim(n.id) ? " faded" : ""}`}
+                 className={`node${selected === n.id ? " selected" : ""}${dim(n.id) ? " faded" : ""}`}
                  style={{ "--node": GROUPS[n.group].color } as React.CSSProperties}
                  onPointerDown={(e) => down(e, n.id)}
                  onClick={(e) => { e.stopPropagation(); onSelect(n, null); }}
@@ -151,14 +171,14 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, on
                 {n.group === "disease" || n.group === "related_disease" ? <rect x={-r} y={-r} width={2 * r} height={2 * r} rx={5} />
                   : n.group === "diagnosis" ? <path d={`M0,${-r} L${r},0 L0,${r} L${-r},0 Z`} />
                   : <circle r={r} />}
-                {n.badge && <text className="badge" y={3} textAnchor="middle">{n.badge}</text>}
+                {n.badge && <text className="badge" y={3 * inv} textAnchor="middle" style={{ fontSize: `${9 * inv}px` }}>{n.badge}</text>}
                 {(detailed || hub || n.ring < 2 || hover === n.id || selected === n.id) && (
                   <text className="label" transform={rotate ? `rotate(${deg})` : undefined} x={dx}
-                        y={anchor === "middle" ? r + 14 : 4} textAnchor={anchor}>
-                    {shortLabel(n.label, n.group === "results" ? 52 : 34)}
+                        y={under && n.group === "diagnosis" ? -r - 7 * inv : anchor === "middle" ? r + 14 * inv : 4 * inv} textAnchor={anchor} style={{ fontSize: `${12 * inv}px` }}>
+                    {shortLabel(n.label, n.group === "results" ? 52 : under ? 26 : 34)}
                   </text>
                 )}
-                <title>{n.label}{n.removed ? ` — removed in the reduced view (semantic redundancy): ${n.removed.replace(/_/g, " ")}` : ""}</title>
+                <title>{n.label}</title>
               </g>
             );
           })}

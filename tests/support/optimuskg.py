@@ -1,7 +1,7 @@
 """A tiny synthetic OptimusKG release (invented ids) with the column names and struct fields of OptimusKG 3.2.
 
 The default rows cite ``OMIM:1`` and the default diseases list it as a cross-reference, so their annotations are
-``applicable`` (``semgen.annotation``); tests of the other outcomes override ``references`` or ``xrefs``."""
+``applicable`` (``semgen.knowledge.annotation``); tests of the other outcomes override ``references`` or ``xrefs``."""
 from __future__ import annotations
 
 import json

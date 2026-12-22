@@ -17,10 +17,9 @@ def test_find_motifs_returns_the_motifs_candidates_and_report(world):
     motifs = list(ms.motifs())
     assert motifs and all(m.patient_id == "SYN-1" for m in motifs)           # SYN-2 has no motif
     assert {m.disease_key for m in ms.motifs("SYN-1")} >= {"KG:MONDO_T2DM", "KG:MONDO_T1DM"}
-    assert [c.status for c in ms.candidates("SYN-2")] == ["isolated"]
+    assert [c.status for c in ms.candidates("SYN-2")] == ["unmatched"]
     assert ms.report["motifs"] == len(motifs) and ms.summary()["motifs"] == len(motifs)
-    reduced = ms.reduced(motifs[0])
-    assert reduced["motif_id"] == motifs[0].motif_id and reduced["members"]
+    assert not hasattr(ms, "reduced")
     with pytest.raises(KeyError):
         ms.patient("SYN-9")
 

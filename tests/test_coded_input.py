@@ -2,14 +2,15 @@
 the safeguards against identity collapse."""
 import pytest
 
-from semgen.bucketing import bucket
-from semgen.concept_model import ConceptModel
-from semgen.derived import reconcile_findings, resolve
-from semgen.fhir import AddedCoding, CodedBuild, Coding, Fact, load_record
-from semgen.knowledge import OptimusKG
+from semgen.bucketing.normative import bucket
+from semgen.ingestion.derived import resolve
+from semgen.ingestion.fhir import AddedCoding, CodedBuild, Coding, Fact, load_record
+from semgen.knowledge.optimuskg import OptimusKG
 from semgen.pipeline import open_sources, run_construct
-from semgen.terminology import Terminology, load_policy
-from semgen.umls import UmlsIndex
+from semgen.terminology.concept_model import ConceptModel
+from semgen.terminology.finding_check import reconcile_findings
+from semgen.terminology.reconciliation import Terminology, load_policy
+from semgen.terminology.umls import UmlsIndex
 from tests.support import motif_data as D
 
 
@@ -70,20 +71,22 @@ def run_world(tmp_path_factory, patients, derived=None):
                                       concept_model=D.concept_model()))
 
 
-def test_one_added_code_never_makes_two_diagnoses_the_same_and_a_broader_code_only_points_upward(tmp_path_factory):
+def test_one_added_code_never_makes_two_diagnoses_the_same_and_a_broader_code_is_never_used(tmp_path_factory):
     [p] = run_world(tmp_path_factory, [syn_mapping()]).patients
     assert not [r for r in p.relations if r.relation_type == "SNOMED_same_concept"]
     by_fact = {c.diagnosis_fact_ids[0]: c for c in p.candidates}
     t2, t1, dm = by_fact["Condition/m1"], by_fact["Condition/m2"], by_fact["Condition/m3"]
     assert len({t2.disease_key, t1.disease_key, dm.disease_key}) == 3                    # three identities
-    assert t2.anchor_of and dm.related_in == t2.anchor_of          # E11.9 is a kind of diabetes: the specific anchors
-    assert not t1.related_in and not t1.anchor_of                  # an unconfirmed code relates nothing
+    # the HDS code (diabetes) is only broader than E11.9 and unconfirmed for E10.9: neither relates its diagnosis to the
+    # recorded diabetes, and neither procedure focus nor disease link is read through it
+    assert not [r for r in p.relations if r.disease_key in (t2.disease_key, t1.disease_key)
+                and r.attribute_kind in ("disease", "procedure") and r.matched]
     [m] = p.motifs
-    assert [d["role"] for d in m.diseases] == ["anchor", "related"] and "narrower than the HDS code" in m.dependencies[0]["evidence"][0]
-    diag = next(x for x in m.members if x.role == "diagnosis" and x.source_fact_ids == ("Condition/m1",))
-    coded = {(c["source"], c["code"], c["relation"], c["eligibility"]) for c in diag.codings}
-    assert ("record", "E11.9", "original", "record") in coded
-    assert ("hds_added", D.DM, "broader", "broader_only") in coded
+    assert m.disease_key == dm.disease_key and not m.disease_links               # diabetes: the recorded code, its procedure
+    assert {x.kind for x in m.members if x.role == "attribute"} == {"procedure"}
+    diag = next(x for x in m.members if x.role == "diagnosis" and x.source_fact_ids == ("Condition/m3",))
+    assert ("record", D.DM, "original", "record") in {(c["source"], c["code"], c["relation"], c["eligibility"])
+                                                      for c in diag.codings}
 
 
 # --- derived statements -------------------------------------------------------------------------------------------
@@ -153,41 +156,36 @@ def test_an_hds_finding_is_compared_with_the_observations_own_bucket(tmp_path):
 
 
 def test_a_broader_knowledge_graph_node_never_makes_two_different_diagnoses_one(tmp_path_factory, monkeypatch):
-    from semgen.terminology import Resolution
+    from semgen.terminology.reconciliation import Resolution
 
     def broader(self, f, target):
         return Resolution(fact_id=f.fact_id, target=target, kg_id="MONDO_DM" if target == "disease" else None,
-                          relation="kg_broader" if target == "disease" else "no_kg_proposal", accepted=target == "disease")
+                          relation="kg_broader" if target == "disease" else "no_kg_proposal", accepted=False,
+                          reason="mapping kg_broader")
     monkeypatch.setattr(Terminology, "resolve_condition", broader)
     [p] = run_world(tmp_path_factory, [syn_mapping()]).patients
     keys = {c.disease_key for c in p.candidates}
-    assert len(keys) == 3 and all(k.startswith("KG:MONDO_DM|") for k in keys)           # one node, three diagnoses
-    assert {c.disease_kg_id for c in p.candidates} == {"MONDO_DM"}                      # still used for knowledge
+    assert len(keys) == 3 and not any(k.startswith("KG:") for k in keys)                # the node is not an identity
+    assert {c.disease_kg_id for c in p.candidates} == {None}                            # and no knowledge is read through it
     assert len({c.disease_label for c in p.candidates}) > 1                              # named by the record
     assert not [r for r in p.relations if r.relation_type == "SNOMED_same_concept"]
 
 
-def test_a_code_naming_the_accepted_broader_node_relates_the_diagnosis_upward_only(tmp_path_factory):
-    """E10.9 has no SNOMED CT code in UMLS, so its HDS code T1DM stays ``unconfirmed``; the node it resolves to
-    (MONDO_T1DM, kg_broader: UMLS PAR) is that code's concept, so the diagnosis is a kind of T1DM and of its ancestors.
-    Diabetes is recorded: a subtype link. Type 2 diabetes is recorded too: a sibling, never linked."""
+def test_an_unconfirmed_hds_code_relates_a_diagnosis_to_nothing(tmp_path_factory):
+    """E10.9 has no SNOMED CT code in UMLS, so its HDS code T1DM stays ``unconfirmed`` (exploratory): the diagnosis
+    keeps its own identity and no disease link or procedure is read through the code, even though diabetes and a
+    procedure focused on it are recorded."""
     pid = "SYN-B"
     patient = [pid, [D.encounter("H", pid, "2100-01-01T00:00:00+00:00", "2100-01-05T00:00:00+00:00"),
                      D.condition("b1", pid, "H", [D.coding(D.ICD10, "E10.9")], [D.added(D.SCT, D.T1DM, "MONDO_T1DM")]),
                      D.condition("b2", pid, "H", [D.coding(D.SCT, D.DM)]),
-                     D.condition("b3", pid, "H", [D.coding(D.SCT, D.T2DM)]),
                      D.procedure("pb", pid, "H", D.PROC_DM, "2100-01-02T08:00:00+00:00")]]
     [p] = run_world(tmp_path_factory, [patient]).patients
     by_fact = {c.diagnosis_fact_ids[0]: c for c in p.candidates}
-    t1, dm, t2 = by_fact["Condition/b1"], by_fact["Condition/b2"], by_fact["Condition/b3"]
-    assert t1.disease_mapping == "kg_broader" and t1.anchor_of and t1.anchor_of[0] in dm.related_in
-    m = next(m for m in p.motifs if m.disease_key == t1.disease_key)
-    [dep] = m.dependencies
-    assert (dep["dependent"], dep["cause"], dep["category"]) == (t1.disease_key, dm.disease_key, "subtype")
-    assert "names the concept of the accepted node MONDO_T1DM" in dep["evidence"][0]
-    assert t2.disease_key not in {d["key"] for d in m.diseases}                 # a common ancestor relates nothing
-    assert not [r for r in p.relations if r.disease_key == t1.disease_key and r.attribute_kind == "disease"
-                and r.relation_type == "SNOMED_same_concept"]                      # upward only, never equivalence
-    diag = next(x for x in m.members if x.role == "diagnosis" and x.source_fact_ids == ("Condition/b1",))
-    assert ("hds_added", D.T1DM, "unconfirmed", "exploratory") in {
-        (c["source"], c["code"], c["relation"], c["eligibility"]) for c in diag.codings}   # stage 3 output unchanged
+    t1, dm = by_fact["Condition/b1"], by_fact["Condition/b2"]
+    assert t1.disease_mapping == "exact" and not [r for r in p.relations if r.disease_key == t1.disease_key
+                                                  and r.attribute_kind in ("disease", "procedure")]
+    [m] = p.motifs
+    assert m.disease_key == dm.disease_key and not m.disease_links
+    diag = next(x for x in p.motifs[0].members if x.role == "diagnosis")
+    assert diag.source_fact_ids == ("Condition/b2",)

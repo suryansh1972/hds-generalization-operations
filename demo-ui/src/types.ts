@@ -43,137 +43,61 @@ export interface Member {
   components?: any[];
   products?: any[];
   values?: any[];
-  supporting?: string[];
-  related?: string[];                 // relations that admit it without qualifying (an established use)
-  membership_basis?: "qualifying_relation" | "established_use" | "related_to_member" | "";
-  related_members?: [string, string][];
+  supporting?: string[];              // the matched relation ids behind an attribute
   relation_types?: string[];
   source_fact_ids?: string[];
   mapping_status?: string | null;
-  disease_role?: "anchor" | "related" | "";
   disease_key?: string;
-  attribute_retained: boolean | null;
-  retention_kind?: "semantic_redundancy" | "review" | "";
-  retention_reason: string;
-  merged_into?: string | null;
-  information?: any;
   temporal?: Record<string, number>;
-  transferred_evidence?: any[];
+}
+
+/** one relation behind a knowledge edge: native predicate direction, source, knowledge ids, mapping evidence, occurrences */
+/** one knowledge statement on an edge: its native predicate, read subject -> object as the source states it */
+export interface EdgeRecord {
+  relation_id: string; direction: string; match: string; source: string; source_ids: string[]; ingredient?: string | null;
+  mapping_evidence?: string[]; evidence: string[]; frequency?: string[]; occurrence_fact_ids: string[];
+  relation_type?: string; subject?: string; object?: string; subject_concept?: string; object_concept?: string;
+  reciprocal_of?: string | null;   // the same source statement read from the other end
 }
 
 export interface Edge {
   source: string;
   target: string;
-  rel: string;
+  rel: string;                // a record relation, or "knowledge_relation" (older runs: the native predicate)
   prov: Prov;
   relation_ids?: string[];
-  transferred_from?: string[];
-  kg_edges?: any[];           // the OptimusKG rows between two members (a knowledge edge or a supported pair)
+  relation_types?: string[];  // a knowledge edge: the distinct native predicates of its records
+  records?: EdgeRecord[];
 }
 
-export interface GroupDisease {
-  key: string;
-  label: string;
-  role: "anchor" | "related";
-  kg_id: string | null;
-  mapping: string;
-  diagnosis_fact_ids: string[];
-  stay_ids?: string[];
-  first_recorded?: string | null;
-  last_recorded?: string | null;
-}
-
-export interface Dependency {
-  dependent: string;
-  cause: string;
-  relation_type: string;
-  relation_ids: string[];
-  evidence: string[];
-  category?: "subtype" | "equivalence" | "dependency" | "association" | "temporal";
-  anchor?: string;
-  directed?: boolean;                                   // false: an association / equivalence assigns no roles
-  temporal?: { relation: "same_stay" | "different_stays" | "unknown" };
-}
-
-export interface PossibleLink {
-  disease: string;
+/** a lightweight reference from the anchor to another recorded disease: never a merge, never a member */
+export interface DiseaseLink {
   other: string;
   other_label: string;
+  other_kg_id: string | null;
   relation_type: string;
   direction: string;
-  reason: string;
+  source: string;
   relation_ids: string[];
-  other_motif_ids: string[];
+  source_ids: string[];
+  evidence: string[];
+  other_diagnosis_fact_ids: string[];
 }
 
 export interface Motif {
   motif_id: string;
   patient_id: string;
   disease_key: string;
+  disease_kg_id?: string | null;
   disease_label: string;
   disease_codes: string[];
   disease_mapping: string;
-  diseases?: GroupDisease[];          // the anchor first, then the related diseases of the group
-  dependencies?: Dependency[];        // links inside the group (subtype / equivalence / dependency)
-  possible_links?: PossibleLink[];    // contextual records to diseases outside the group (never merged)
+  disease_links?: DiseaseLink[];
+  diagnosis_fact_ids?: string[];
+  source_stay_ids?: (string | null)[];
   relation_types: string[];
   members: Member[];
   edges: Edge[];
-  enrichment?: any;                                   // relationship retrieval counts
-  relationships_to_recorded_concepts?: RecordedRelationship[];   // rows to concepts recorded outside the motif
-  reference_context?: Record<string, any[]>;          // exploratory mappings only
-  reduced_member_ids: string[];
-  reduced_qualifies: boolean | null;
-  recorded_context?: RecordedContext;  // the diagnoses' encounters: references and counts, never members
-}
-
-/** what the encounters of a motif's (or pattern's) diagnoses hold: references into the patient's context */
-export type Attribution = "motif_diagnosis" | "supported" | "compatible" | "unresolved" | "encounter_membership";
-export interface ContextScope { encounter_id: string; stay_id: string; whole_stay: boolean; encounter_ids: string[]; diagnosis_fact_ids: string[] }
-export interface RecordedContext {
-  version: string; basis: string; scopes: ContextScope[]; stay_ids: string[];
-  diagnosis_occurrences_without_encounter: string[];
-  events_by_kind: Record<string, number>; concepts_by_kind: Record<string, number>;
-  events_by_attribution: Partial<Record<Attribution, Record<string, number>>>;
-  supported_events_outside_scope: Record<string, number>;
-  derived_statement_ids: string[];
-  context_relation_ids: Partial<Record<"contextual" | "unresolved", string[]>>;
-}
-
-/** one patient's recorded events by stay and encounter, each once (`encounter_context.jsonl`) */
-export interface ContextEncounter { encounter_id: string; parent: string | null; class: string | null; start: string | null; end: string | null }
-export interface ContextDiagnosis { fact_id: string; encounter_id: string; time: string | null; label: string; codes: string[];
-  condition_class: string | null; disease_key: string | null; outcome: string | null }
-export interface ContextProcedure { fact_id: string; encounter_id: string; time: string | null; end_time: string | null; label: string;
-  codes: string[]; snomed: string[] }
-export interface ContextGroup { key: string; label: string; encounter_id: string; events: (string | number | null)[][];
-  ingredient_set?: boolean; units?: string[]; numeric?: number; min?: number | null; max?: number | null;
-  buckets?: Record<string, number>; checks?: Record<string, number>; kg_id?: string | null }
-export interface ContextStay { stay_id: string; start: string | null; end: string | null; class: string | null;
-  encounters: ContextEncounter[]; diagnoses: ContextDiagnosis[]; procedures: ContextProcedure[];
-  medications: ContextGroup[]; observations: ContextGroup[]; findings: ContextGroup[];
-  derived: { derived_id: string; kind: string; concept: string; status: string }[] }
-export interface PatientContext { patient_id: string; events_by_kind: Record<string, number>; stays: ContextStay[];
-  without_encounter: { events_by_kind: Record<string, number>; diagnosis_fact_ids: string[]; procedure_fact_ids: string[] } }
-
-/** a recorded disease no supported motif holds, or a clinical record that is not a disease anchor */
-export interface ContextPattern {
-  pattern_id: string; category: "context_only_disease_pattern" | "unresolved_clinical_record"; patient_id: string;
-  disease_key?: string; disease_label?: string; disease_kg_id?: string | null; disease_mapping?: string; codes: string[];
-  qualification_unavailable?: { candidate_status: string; kg_identity: string | null; disease_mapping: string;
-    relations_by_status: Record<string, number>; summary: string; non_qualifying_by_reason: Record<string, number> };
-  diagnosis_occurrences?: { fact_id: string; stay_id: string | null; encounter_id: string | null; time: string | null; label: string }[];
-  recorded_context?: RecordedContext;
-  label?: string; condition_class?: string; reason?: string;
-  occurrences?: { fact_id: string; stay_id: string | null; encounter_id: string | null; time: string | null }[];
-  in_recorded_context_of?: string[];
-}
-
-export interface ReducedMotif {
-  motif_id: string;
-  members: Member[];
-  edges: Edge[];
-  removed_member_ids: string[];
 }
 
 export interface Relation {
@@ -183,26 +107,30 @@ export interface Relation {
   attribute_kind: string;
   attribute_key: string;
   relation_type: string;
+  direction: string;
   match: string;
   source: string;
-  status: "qualifying" | "contextual" | "rejected" | "unresolved";
-  evidence_class: string;
+  source_ids: string[];
+  matched: boolean;
   evidence: string[];
+  mapping_evidence?: string[];
   reason: string;
   ingredient: string | null;
   attribute_fact_ids?: string[];
 }
 
+/** one recorded disease (an anchor): matched (one motif) or unmatched with its coverage reason */
 export interface Candidate {
   patient_id: string;
   disease_key: string;
   disease_label: string;
   disease_mapping: string;
-  status: "qualified" | "contextual_only" | "isolated";
+  status: "matched" | "unmatched";
   diagnosis_fact_ids: string[];
-  relations_by_status: Record<string, number>;
-  anchor_of?: string[];
-  related_in?: string[];
+  matched_by_kind: Record<string, number>;
+  unsupported: Record<string, number>;
+  coverage_reason: string;
+  motif_id?: string | null;
 }
 
 export interface PatientRow {
@@ -239,22 +167,9 @@ export interface Run {
   report: any;
   patients: PatientRow[];
   motifs: Map<string, Motif[]>;          // patient -> motifs
-  reduced: Map<string, ReducedMotif>;    // motif id -> reduced projection
   relations: Map<string, Relation>;      // relation id -> record
-  candidates: Map<string, Candidate[]>;  // patient -> candidates
+  candidates: Map<string, Candidate[]>;  // patient -> anchors (matched and unmatched)
   byDisease: Map<string, Relation[]>;    // patient + disease key -> relation records
   records: Map<string, PatientRecord>;   // patient -> original record (empty for runs written before the record file)
   derived: Map<string, Derived[]>;       // patient -> every derived statement of the coded build
-  context: (patient: string) => PatientContext | null;   // patient -> recorded events (parsed when first asked for)
-  patterns: Map<string, ContextPattern[]>;                // patient -> context-only patterns and unresolved records
-}
-
-/** an OptimusKG row from a motif member to a concept recorded for the patient outside the motif: an annotation,
- *  never a node of the motif */
-export interface RecordedRelationship {
-  member: string; category: string; relation: string; class: string; direction?: string; basis: string;
-  other: { entity_type: string; kg_id: string; kg_label: string; recorded_as: string[]; held_by_motifs: string[] };
-  temporal?: { relation: string }; exposure?: { overlap: string; basis: string }; sources?: string[]; row?: number;
-  membership?: { category: "contextual" | "other_pattern" | "inapplicable_or_unresolved"; reason: string };
-  [k: string]: any;
 }

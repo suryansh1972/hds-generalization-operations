@@ -1,7 +1,7 @@
 """Command line interface (``semgen`` / ``python -m semgen``).
 
     semgen construct --out DIR [--fhir-coded DIR|ZIP] [--optimuskg DIR] [--umls-index DIR] [--rf2 DIR]
-                     [--patient ID]... [--retention-reviews FILE]
+                     [--patient ID]...
     semgen umls-index [--umls-dir DIR] [--out DIR] [--optimuskg DIR]
     semgen serve [--host H] [--port P]            (needs the ``api`` extra)
 
@@ -14,7 +14,6 @@ Exit codes: 0 ok, 1 input/config error, 2 usage error, 3 internal invariant viol
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import sys
@@ -22,20 +21,29 @@ from pathlib import Path
 
 import pydantic
 
-from semgen.construction import ConstructionError
-from semgen.export import OutputExistsError, check_output_dir, construct_header, construct_summary, write_construct_run
-from semgen.fhir import FhirError
-from semgen.knowledge import KnowledgeUnavailable, OptimusKG
+from semgen.construction.construct import ConstructionError
+from semgen.ingestion.fhir import FhirError
+from semgen.knowledge.optimuskg import KnowledgeUnavailable, OptimusKG
 from semgen.pipeline import ConstructRunError, open_sources, run_construct
-from semgen.retention import load_reviews
+from semgen.reporting.export import (
+    OutputExistsError,
+    check_output_dir,
+    construct_header,
+    construct_summary,
+    write_construct_run,
+)
+from semgen.reporting.trace import configure
 from semgen.settings import ENV_FILE, ConfigError, Settings
-from semgen.snomed import FsnError
-from semgen.umls import UmlsUnavailable, build_index
+from semgen.terminology.snomed import FsnError
+from semgen.terminology.umls import UmlsUnavailable, build_index
 
 
 def _parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="semgen", description="Knowledge-enriched clinical patient motifs from MIMIC "
-                                                            "FHIR, followed by attribute removal.")
+    ap = argparse.ArgumentParser(prog="semgen", description="Disease-centred clinical patient motifs from MIMIC "
+                                                            "FHIR, built by knowledge-relationship matching.")
+    ap.add_argument("-v", "--verbose", action="count", default=0,
+                    help="log to stderr: -v stage summaries (counts and runtime only), -vv the per-patient trace "
+                         "(patient ids and clinical wording appear only there)")
     ap.add_argument("--env-file", type=Path, default=None,
                     help="`.env` file with the SEMGEN_* locations (default: ./.env if present; the process "
                          "environment wins over it)")
@@ -45,7 +53,7 @@ def _parser() -> argparse.ArgumentParser:
                      help="HDS coded FHIR build, a directory or .zip: the patient data (default: SEMGEN_FHIR_CODED_DIR)")
     con.add_argument("--out", type=Path, required=True, help="output directory: must be new or empty")
     con.add_argument("--optimuskg", type=Path, default=None,
-                     help="OptimusKG release (default: SEMGEN_OPTIMUSKG_DIR; none: KG relations and enrichment "
+                     help="OptimusKG release (default: SEMGEN_OPTIMUSKG_DIR; none: KG relations "
                           "unavailable)")
     con.add_argument("--umls-index", type=Path, default=None,
                      help="UMLS index from `semgen umls-index` (default: SEMGEN_UMLS_INDEX)")
@@ -53,8 +61,9 @@ def _parser() -> argparse.ArgumentParser:
                      help="SNOMED CT RF2 release (default: SEMGEN_RF2_DIR; none: SNOMED CT relations unavailable)")
     con.add_argument("--patient", action="append", default=None, metavar="ID",
                      help="only this patient id (repeatable)")
-    con.add_argument("--retention-reviews", type=Path, default=None,
-                     help="JSON list of reviewed attribute-retention decisions")
+    con.add_argument("--trace-patient", action="append", default=None, metavar="ID",
+                     help="with -vv: trace only this patient (repeatable): why each disease did or did not become a "
+                          "motif and which relations were not matched")
 
     ui = sub.add_parser("umls-index", help="build the UMLS index the pipeline reads")
     ui.add_argument("--umls-dir", type=Path, default=None,
@@ -64,8 +73,8 @@ def _parser() -> argparse.ArgumentParser:
     ui.add_argument("--out", type=Path, default=None,
                     help="index directory: must be new or empty (default: SEMGEN_UMLS_INDEX)")
 
-    ann = sub.add_parser("annotate", help="annotated export of a construct run: source, addition and retain flag "
-                                          "of every motif item")
+    ann = sub.add_parser("annotate", help="annotated export of a construct run: source and addition of every "
+                                          "motif item")
     ann.add_argument("run", type=Path, help="output directory of `semgen construct`")
     ann.add_argument("--out", type=Path, required=True, help="output directory: must be new or empty")
 
@@ -78,21 +87,12 @@ def _parser() -> argparse.ArgumentParser:
 def _construct(args: argparse.Namespace) -> int:
     s = Settings.from_env()
     check_output_dir(args.out)   # before anything is read
-    reviews, reviews_sha = None, None
-    if args.retention_reviews is not None:
-        try:
-            data = args.retention_reviews.read_bytes()
-            reviews = load_reviews(json.loads(data))
-        except (IsADirectoryError, PermissionError, ValueError, TypeError) as e:
-            raise ConfigError(f"retention reviews {args.retention_reviews}: {e}") from e
-        reviews_sha = hashlib.sha256(data).hexdigest()
     sources = open_sources(
         fhir_coded=args.fhir_coded or s.fhir_coded_dir,
         optimuskg=args.optimuskg or s.optimuskg_dir, umls_index=args.umls_index or s.umls_index_dir,
         rf2=args.rf2 or s.rf2_dir, cache_dir=s.cache_dir, mayo_db=s.mayo_db, mayo_test_map=s.mayo_test_map)
-    run = run_construct(sources, args.patient, reviews)
-    header = construct_header(run, patient_filter=args.patient, kg=sources.kg.snapshot if sources.kg else None,
-                              reviews_sha256=reviews_sha)
+    run = run_construct(sources, args.patient, trace=args.trace_patient)
+    header = construct_header(run, patient_filter=args.patient, kg=sources.kg.snapshot if sources.kg else None)
     write_construct_run(run, header, args.out)
     print(" ".join(f"{k}={v}" for k, v in construct_summary(run).items()))
     return 0
@@ -123,6 +123,7 @@ def _umls_index(args: argparse.Namespace) -> int:
         if value is None:
             print(f"error: umls-index needs {what}", file=sys.stderr)
             return 2
+    assert kg_dir is not None and umls_dir is not None and out is not None   # narrowed by the loop above
     kg = OptimusKG.open(Path(kg_dir).resolve())
     manifest = build_index(umls_dir, kg.umls_cuis_of(("disease", "phenotype")), kg.digest, out)
     print(" ".join(f"{k}={v}" for k, v in sorted(manifest["rows"].items())))
@@ -130,7 +131,7 @@ def _umls_index(args: argparse.Namespace) -> int:
 
 
 def _annotate(args: argparse.Namespace) -> int:
-    from semgen.annotate import annotate_run
+    from semgen.reporting.annotate import annotate_run
     check_output_dir(args.out)
     summary = annotate_run(args.run, args.out)
     print(f"motifs={summary['motifs']} patients={summary['patients']}")
@@ -142,6 +143,7 @@ COMMANDS = {"construct": _construct, "umls-index": _umls_index, "annotate": _ann
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    configure(args.verbose)
     if args.env_file is not None:       # read by every settings lookup of this process (``semgen.settings.environment``)
         os.environ[ENV_FILE] = str(args.env_file)
     try:

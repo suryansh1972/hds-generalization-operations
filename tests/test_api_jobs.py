@@ -6,13 +6,13 @@ import threading
 import pytest
 
 from semgen.api.jobs import ConstructResult, Job, JobStore
-from semgen.construction import ConstructionError
-from semgen.fhir import FhirError
+from semgen.construction.construct import ConstructionError
+from semgen.ingestion.fhir import FhirError
 from semgen.pipeline import ConstructRunError
 
 
 def _construct_params() -> dict:
-    return {"patients": 2, "retention_reviews": None}
+    return {"patients": 2}
 
 
 @pytest.fixture
@@ -29,15 +29,15 @@ def _finish(job: Job) -> Job:
 
 
 def test_construct_job_json():
-    params = {"patients": 2, "retention_reviews": "abc"}
+    params = {"patients": 2}
     res = ConstructResult(b'{"a": 1}', {"patients": 2})
     job = Job("c1", "construct", params, status="succeeded", submitted=10.0, finished=12.0, result=res)
     out = job.to_json()
-    assert list(out) == ["job_id", "kind", "status", "patients", "retention_reviews", "error", "elapsed_seconds",
+    assert list(out) == ["job_id", "kind", "status", "patients", "error", "elapsed_seconds",
                          "summary"]
     assert out["kind"] == "construct" and out["summary"] == {"patients": 2} and out["elapsed_seconds"] == 2.0
     queued = Job("c2", "construct", _construct_params())
-    assert list(queued.to_json()) == ["job_id", "kind", "status", "patients", "retention_reviews", "error"]
+    assert list(queued.to_json()) == ["job_id", "kind", "status", "patients", "error"]
 
 
 def test_construct_input_error_type(store):

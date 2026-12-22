@@ -1,60 +1,50 @@
-# Patient motif pipeline: implemented behaviour (2026-12-14, policy motif-policy-5, grouping `patient-disease-group-1`)
+# Disease-centred motif pipeline (policy motif-policy-8, motif definition `patient-disease-centred-1`)
 
-Research POC. Motifs are research candidates built from recorded concepts and related by knowledge and terminology, not
-clinically validated findings. This document describes the code; `README.md` has the relation, retrieval and removal tables. Concept lifting,
-aggregation, deletion and lattice enumeration of earlier versions were removed.
+Research POC. Motifs are research candidates, not clinically validated findings. *Patient records determine the clinical nodes.
+Biomedical knowledge determines the eligible knowledge relationships.* This document describes the code; `README.md` §8 has the
+relationship table.
 
 ## Definitions
 
-- **Candidate**: one patient × one resolved recorded disease concept (every diagnosis fact that resolves to it, across
-  all stays). Every recorded disease is a candidate. Key: `KG:<node>` when a disease node is accepted, else
-  `UMLS:<cui>` (one record concept), else `CODE:<recorded codes>` (none or several concepts: the recorded code is kept).
-- **Status**: `qualified` (≥ 1 qualifying relation), `contextual_only` (contextual relations only), `isolated`
-  (neither). Rejected and unresolved relation records are kept with their reasons. Only qualified candidates are
-  constructed; contextual-only candidates are never counted as motifs.
-- **Disease group / plan** (`grouping`): the anchor, the recorded diseases linked to it and the links among them:
-  equivalence (one SNOMED CT concept under two keys), subtype (any ancestor in the inferred is-a hierarchy; the more specific
-  disease anchors), dependency (due to; the cause anchors), temporal (after) and association (no causal roles), over the whole
-  longitudinal history; each link records whether its diagnoses share a stay and never claims one episode. A due-to / after
-  recorded before its cause is contextual (a possible link).
-  A disease that anchors a link or has support of its own is an anchor; a related disease whose whole group lies in another motif
-  has no motif of its own. Overlap is allowed; no transitive closure; shared drugs / phenotypes / genes / encounters / ancestors
-  never group.
-- **Motif**: the patient-grounded core (patient, diagnoses, one `disease_concept` per group disease with
-  `disease_role` anchor / related, dependency edges, every attribute with a qualifying relation to any group disease,
-  their observations and buckets, the relation edges) plus the typed OptimusKG rows between those members (`enrichment`). Members carry
-  `prov`: `asserted` (recorded), `derived` (bucket, HDS reading), `context` (a recorded diagnosis's concept). No member
-  is a concept the patient has no record of. Knowledge edges are named `kg:<relation>` and are always `context`.
+- **Anchor**: one patient × one resolved recorded disease concept (every diagnosis fact that resolves to it, across all stays).
+  Key: `KG:<node>` when an `exact` / `equivalent` disease node is accepted, else `UMLS:<cui>`, else `CODE:<recorded codes>`.
+  A `kg_broader` mapping keeps its node as metadata only; it is not an identity and no KG relation matches it.
+- **Relation record** (`RelationRecord`): anchor × recorded attribute × native relationship, `matched` true/false, with predicate,
+  direction, source, knowledge ids, mapping evidence, evidence, frequency (as stated) and, if unsupported, a `reason`.
+- **Motif**: one per anchor with at least one matched attribute: patient, diagnoses, the anchor's `disease_concept`, the matched
+  attributes (with observations and buckets), edges and `disease_links`. **One edge per vertex pair**: a knowledge edge
+  (`rel = knowledge_relation`) holds every statement on the pair in `records`, each with its native predicate (`relation_type`),
+  `subject` -> `object` direction, source, knowledge ids, evidence and `reciprocal_of` (the source's inverse row of the same
+  statement, not a second fact); `relation_types` lists the distinct predicates. `motif_id = H(patient, anchor key, "patient-disease-centred-1")`. Anchors without a match are reported with
+  a coverage reason; no motif is forced.
 
 ## Stages (`semgen.pipeline.run_construct`; the CLI and `POST /v1/construct` both call it)
 
-1. **Patient graph** (`coded_build`, `fhir`, `derived`): the HDS coded build is the only patient input, verified against
-   `SHA256SUMS.txt`. Original codings come from the `replaced-codings` extension (or the codings HDS did not add); HDS codings
-   and derived findings stay separate; every `derived/` statement is read and given a status with its supporting events.
-2. **Normative bucketing** (`bucketing` over the unchanged `refrange`): the laboratory's own range; a unitless value
-   and a unitless range compare with the same empty unit; a fallback Mayo source only when configured and only through a
-   reviewed test map (none exists for MIMIC). Statuses: `bucketed`, `ineligible_observation_type` (not a laboratory
-   result and no own range), `reference_source_unavailable` (laboratory result, no own range, no fallback),
-   `missing_laboratory_range` (the fallback could not supply one), `unsupported_measurement`.
-3. **Terminology** (`terminology`): every HDS-added SNOMED CT code is related to the record's codes and given an eligibility
-   (README table); a broader KG node never merges different diagnoses. HDS proposal first; if it is not accepted, independent resolution (one record
-   concept → exactly one disease-typed KG node with that concept). A cross-reference to a descendant of that node is a
-   narrower association; to any other disease node, a contradiction. Only nodes of the same kind are compared. A
-   salt / ester may use its SNOMED base substance unless the graph distinguishes forms of that base.
-4. **Identification** (`relations`, `identification`): medications grouped by canonical ingredient set; R1–R8 plus
-   the contextual-only relations; each record has `status`, `reason` and `definitional`.
-5. **Patient-constrained construction** (`construction`, `enrichment`, `knowledge`, `encounter_context`): the core as
-   above; one hop of typed rows from every disease, medication and phenotype member (and a gene only if recorded; rows carry
-   `seed_type`, `class`, sources, timing). The far end decides: a member (a disease node counts when it states the same
-   verified UMLS concept) → an edge between members; a concept recorded outside the motif → an annotation
-   (`relationships_to_recorded_concepts`); otherwise counted in `not_recorded` only. Interaction partners outside the motif
-   need recorded overlapping administrations. Knowledge never adds a node or changes a candidate's status.
-6. **Attribute removal** (`retention`): semantic redundancy only: a derived label entailed by the recorded disease's
-   definition (its observations stay) and a derived phenotype equivalent to a recorded Condition; each removal names its
-   stand-in and the reduced projection transfers edges and relation records there. Recorded attributes are never removed;
-   frequency informs review only. No source record is lost.
+1. **Patient graph preparation** (`ingestion`, `bucketing`): HDS coded build verified against `SHA256SUMS.txt`; original, HDS and
+   derived codings stay separate. Normative bucketing (unchanged): below / within / above the applicable reference interval,
+   original observation preserved; it creates no concept, phenotype or disease.
+2. **Concept resolution** (`terminology`): condition class; HDS proposal first, independent verification otherwise; ingredient and
+   phenotype resolution; the provider's findings validated against the bucket (`finding_check`). Independent mapping verification is
+   unchanged. Clinical findings come only from the record and from the HDS build's interpretations of Observations. SemGen never
+   derives a finding or category from a bucket, and a finding is never an anchor. It joins a motif only through an eligible
+   relationship (the measurement and phenotype rows of the README table).
+3. **Motif identification** (`identification.identify`, `identification.relations`): every recorded disease is an anchor;
+   extractors produce relation records for the families in the README table; anchor `status` is `matched` / `unmatched`.
+4. **Motif construction** (`construction.construct`): builds one motif per matched anchor and checks it is connected and that every
+   matched endpoint is a recorded member. No unrecorded concept is a node. Once membership is fixed, direct knowledge statements
+   between any two clinical members, the anchor (by its verified identities) included, are projected onto edges (`identification.relations.member_relations`): read by endpoints, not
+   by relation type, from every OptimusKG `edges.parquet` row (`OptimusKG.edges_between`), every SNOMED CT inferred defining
+   relationship and is-a, and every MED-RT relationship whose subject and object are concepts of two different members. Native
+   predicate and direction are kept; a conflicting or negated row states nothing. Edges only: no vertex, anchor or membership
+   changes. Membership statements are listed in each attribute's `supporting`; every other record is projected knowledge.
+   A statement identification already evaluated for a pair is never projected again (matched: the membership record;
+   unmatched: in `relations` with the policy's reason), so a rejected indication never reappears as an edge statement. A statement is concept-level knowledge, never a claim
+   that it happened to the patient (an interaction is not an adverse event). Predicates are standardized downstream (the
+   canonicalization component's `relation_vocabulary.yaml`, unknown relations to review), not in SemGen.
 
 ## Not done, by design
 
-No primary motif, ranking or maximum; no concept lifting, merging, motif aggregation or deletion; no multi-hop paths,
-co-occurrence evidence, unrecorded KG nodes, embeddings or LLM inference; no hardcoded disease-specific rules.
+No qualification status, grouping, enrichment, retention, reduced projection, primary motif, ranking or maximum; no concept lifting,
+merging or deletion; no broader-disease support, established-use or off-label admission, drug–phenotype membership (a statement
+between members is an edge, never membership), exposure-overlap analysis or encounter context; no multi-hop paths, co-occurrence evidence, unrecorded KG nodes, embeddings or LLM inference; no
+disease-specific rules.

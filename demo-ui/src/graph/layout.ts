@@ -4,7 +4,7 @@ import type { GNode, Graph, Group } from "./build";
 export interface Point { x: number; y: number; angle?: number }
 export type Layout = "radial" | "layered";
 
-const ORDER: Group[] = ["patient", "diagnosis", "disease", "related_disease", "medication", "measurement", "phenotype", "related",
+const ORDER: Group[] = ["patient", "diagnosis", "disease", "related_disease", "medication", "measurement", "phenotype",
   "procedure", "results"];
 
 const byGroup = (a: GNode, b: GNode) => ORDER.indexOf(a.group) - ORDER.indexOf(b.group) || a.label.localeCompare(b.label);
@@ -59,20 +59,44 @@ export function radial(g: Graph): Map<string, Point> {
 
 export function layered(g: Graph): Map<string, Point> {
   const isMap = g.nodes.some((n) => n.id === "patient" && n.ring === 0);
-  const column = (n: GNode) =>
-    isMap ? [0, 2, 3][n.ring] : n.group === "patient" ? 0 : n.group === "diagnosis" ? 1 : n.group === "disease" || n.group === "related_disease" ? 2 : n.ring === 2 ? 4 : 3;
+  const pos = new Map<string, Point>();
+  if (!isMap) {
+    // a motif reads left to right: patient → diagnosis records → disease (references below it) → matched attributes → values
+    const column = (n: GNode) => n.group === "patient" ? 0 : n.group === "diagnosis" ? 1 : n.group === "disease" ? 2
+      : n.group === "related_disease" ? 5 : n.ring === 2 ? 4 : 3;
+    const x = [0, 210, 440, 760, 1160];
+    const gap = [64, 64, 64, 64, 52];
+    const cols: GNode[][] = [[], [], [], [], [], []];
+    for (const n of g.nodes) cols[column(n)].push(n);
+    const neighbours = (n: GNode) => g.edges.filter((e) => e.source === n.id || e.target === n.id).map((e) => (e.source === n.id ? e.target : e.source));
+    cols.forEach((col, c) => {
+      if (c === 5) return;
+      col.sort(byGroup);
+      if (c === 4) {                     // values sit beside the finding they were read as, so their links do not cross
+        const y = (n: GNode) => Math.min(...neighbours(n).map((id) => pos.get(id)?.y ?? Infinity));
+        col.sort((a, b) => y(a) - y(b) || byGroup(a, b));
+      }
+      const per = c === 4 ? 24 : 30;
+      col.forEach((n, i) => {
+        const sub = Math.floor(i / per), row = i % per, rows = Math.min(per, col.length - sub * per);
+        pos.set(n.id, { x: x[c] + sub * 250, y: (row - (rows - 1) / 2) * gap[c] });
+      });
+    });
+    const d = cols[2].length ? pos.get(cols[2][0].id)! : { x: x[2], y: 0 };
+    const below = Math.max(...[...pos.values()].map((p) => p.y), 0);
+    cols[5].sort(byGroup).forEach((n, i) => pos.set(n.id, { x: d.x - 60 + (i % 3) * 120, y: Math.max(below, 60) + 90 + Math.floor(i / 3) * 70 }));
+    return pos;
+  }
+  const column = (n: GNode) => [0, 2, 3][n.ring];
   const x = [0, 190, 400, 650];
   const cols: GNode[][] = [[], [], [], [], []];
   for (const n of g.nodes) cols[column(n)].push(n);
-  const pos = new Map<string, Point>();
   cols.forEach((col, c) => {
     col.sort(byGroup);
-    // a long column wraps into several, so the picture stays square enough to read
-    const per = c === 4 || (isMap && c === 3) ? 22 : 40;
-    const wide = c === 4 ? 880 : x[c];
+    const per = c === 3 ? 22 : 40;
     col.forEach((n, i) => {
       const sub = Math.floor(i / per), row = i % per, rows = Math.min(per, col.length - sub * per);
-      pos.set(n.id, { x: (c === 4 ? wide : x[c]) + sub * 215, y: (row - (rows - 1) / 2) * 38 });
+      pos.set(n.id, { x: x[c] + sub * 215, y: (row - (rows - 1) / 2) * 38 });
     });
   });
   return pos;

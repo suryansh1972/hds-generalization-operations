@@ -1,6 +1,6 @@
 import pytest
 
-from semgen.snomed import FsnError, Hierarchy, load_rf2
+from semgen.terminology.snomed import FsnError, Hierarchy, load_rf2
 from tests.conftest import *  # noqa: F401,F403  (constants)
 
 FIX = str(__import__("pathlib").Path(__file__).resolve().parent / "fixtures" / "rf2")
@@ -137,7 +137,7 @@ def test_semantic_tag():
 
 def test_old_cache_is_rebuilt(tmp_path, monkeypatch):
     load_rf2(FIX, cache_dir=tmp_path)
-    monkeypatch.setattr("semgen.snomed.CACHE_VERSION", "test-other")
+    monkeypatch.setattr("semgen.terminology.snomed.CACHE_VERSION", "test-other")
     load_rf2(FIX, cache_dir=tmp_path)
     assert len(list(tmp_path.glob("*.pkl"))) == 2
 

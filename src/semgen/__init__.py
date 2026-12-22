@@ -11,7 +11,7 @@ Get the motifs in one call (the CLI ``semgen construct`` and the HTTP API ``POST
     motifs.write("out/")                                      # run files; ``semgen.load_run("out/")`` reads them back
 
 Layers (each importable on its own): ``semgen.motifs`` (this facade), ``semgen.pipeline`` (the six stages),
-``semgen.cli``, ``semgen.api`` (HTTP, needs the ``api`` extra), ``semgen.export`` (files), ``semgen.settings``.
+``semgen.cli``, ``semgen.api`` (HTTP, needs the ``api`` extra), ``semgen.reporting.export`` (files), ``semgen.settings``.
 """
 from __future__ import annotations
 

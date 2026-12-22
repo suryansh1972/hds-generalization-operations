@@ -1,4 +1,4 @@
-"""FHIR ingestion of the HDS coded build (semgen.coded_build, semgen.fhir) and the normative-bucketing adapter."""
+"""FHIR ingestion of the HDS coded build (semgen.ingestion.coded_build, semgen.ingestion.fhir) and the normative-bucketing adapter."""
 import gzip
 import json
 import shutil
@@ -6,8 +6,8 @@ import zipfile
 
 import pytest
 
-from semgen.bucketing import bucket
-from semgen.fhir import CodedBuild, FhirError, load_record
+from semgen.bucketing.normative import bucket
+from semgen.ingestion.fhir import CodedBuild, FhirError, load_record
 from tests.support import motif_data as D
 
 
@@ -63,13 +63,13 @@ def test_a_zip_archive_reads_like_the_directory(fhir, tmp_path):
                 z.write(p, f"HDS_build/{p.relative_to(fhir)}")
         z.writestr("__MACOSX/HDS_build/._SHA256SUMS.txt", "x")
     z_build, d_build = CodedBuild(archive), CodedBuild(fhir)
-    assert z_build.patient_ids() == d_build.patient_ids() == ["SYN-1", "SYN-2", "SYN-3"]
+    assert z_build.patient_ids() == d_build.patient_ids() == ["SYN-1", "SYN-2", "SYN-3", "SYN-4"]
     assert z_build.verify() == d_build.verify()
     assert load_record(z_build, "SYN-1") == load_record(d_build, "SYN-1")
 
 
 def test_every_listed_file_is_verified_and_failures_are_reported(fhir, tmp_path):
-    assert CodedBuild(fhir).verify()["files_verified"] == 6
+    assert CodedBuild(fhir).verify()["files_verified"] == 8
     bad = tmp_path / "coded"
     shutil.copytree(fhir, bad)
     (bad / "bundles" / "SYN-2.json.gz").write_bytes(b"x")
@@ -83,7 +83,7 @@ def test_every_listed_file_is_verified_and_failures_are_reported(fhir, tmp_path)
 
 
 def test_patient_ids_and_invalid_ids(fhir, tmp_path):
-    assert CodedBuild(fhir).patient_ids() == ["SYN-1", "SYN-2", "SYN-3"]
+    assert CodedBuild(fhir).patient_ids() == ["SYN-1", "SYN-2", "SYN-3", "SYN-4"]
     with pytest.raises(FhirError):
         load_record(CodedBuild(fhir), "../x")
     with pytest.raises(FhirError, match="not found"):
@@ -102,7 +102,7 @@ def test_bucketing_uses_the_lab_range_and_never_changes_the_fact(fhir):
 def test_bucketing_blocks_without_range_or_on_unit_mismatch(fhir):
     from dataclasses import replace
 
-    from semgen.fhir import Range
+    from semgen.ingestion.fhir import Range
     o1 = next(x for x in record(fhir).facts if x.fact_id == "Observation/o1")
     assert bucket(replace(o1, reference_range=None)).blocked_reason == "mayo_unavailable"   # no guessed range
     mism = replace(o1, reference_range=Range(70, 100, "mmol/L", "mmol/L"))
@@ -112,7 +112,7 @@ def test_bucketing_blocks_without_range_or_on_unit_mismatch(fhir):
 def test_unitless_value_with_unitless_laboratory_range_is_bucketed(fhir):
     from dataclasses import replace
 
-    from semgen.fhir import Quantity, Range
+    from semgen.ingestion.fhir import Quantity, Range
     o1 = next(x for x in record(fhir).facts if x.fact_id == "Observation/o1")
     inr = replace(o1, value=Quantity(1.6, None), reference_range=Range(0.9, 1.1, None, None), category=("laboratory",))
     b = bucket(inr)
@@ -137,7 +137,7 @@ def test_bucket_status_distinguishes_why_there_is_no_bucket(fhir):
 
 
 def test_record_view_states_the_original_record_only(fhir):
-    from semgen.record_view import record_summary
+    from semgen.ingestion.record_view import record_summary
     r = record_summary(record(fhir))
     assert r["patient_id"] == "SYN-1" and r["hds_derived_findings"] > 0          # HDS findings are counted, never listed
     assert {c["fact_id"] for c in r["conditions"]} >= {"Condition/c1", "Condition/c5"}

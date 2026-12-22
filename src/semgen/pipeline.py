@@ -1,47 +1,44 @@
-"""The one production pipeline: MIMIC FHIR to knowledge-enriched patient motifs, then attribute removal. The CLI
-(``semgen construct``) and the API (``POST /v1/construct``) both call ``run_construct``.
+"""The one production pipeline: MIMIC FHIR to disease-centred patient motifs. The CLI (``semgen construct``) and the
+API (``POST /v1/construct``) both call ``run_construct``.
 
 Per patient, in this order (``STAGES``):
 
-1. ``fhir.load_record``             longitudinal patient graph from the HDS coded build (bundles and derived facts)
-2. ``bucketing.bucket``             normative bucketing of every numeric Observation (inside ``identify``)
-3. ``terminology``                  condition classes, disease / phenotype / ingredient reconciliation
-4. ``identification.identify``      typed relations per recorded disease; candidate status
-                                    (qualified / contextual_only / isolated)
-5. ``construction.construct``       one patient-grounded core per qualified candidate, enriched with one hop of typed
-                                    OptimusKG context; then ``encounter_context.attach``: the recorded context of the
-                                    diagnoses' encounters (references, never members), the context-only disease
-                                    patterns and the unresolved clinical records
-6. ``retention.assess``             attribute removal: retention decision per attribute and the reduced projection
+1. ``patient_graph_preparation``    ``fhir.load_record`` (longitudinal patient graph from the HDS coded build) and
+                                    ``bucketing.bucket`` (normative bucketing of every numeric Observation: below /
+                                    within / above its reference interval; numerical only)
+2. ``concept_resolution``           ``terminology``: condition classes; disease / phenotype / ingredient reconciliation
+                                    (only an exact or equivalent mapping identifies a concept with a knowledge node)
+3. ``motif_identification``         ``identification.identify``: relationship matching of every recorded disease with
+                                    the patient's other recorded attributes through the eligible knowledge relationships
+4. ``motif_construction``           ``construction.construct``: one connected subgraph per matched anchor
 
-Then ``report.summary`` over all patients. Patients are processed one at a time; nothing is ranked or filtered. An
-unavailable source makes the dependent relations or enrichment unavailable and is recorded in the run (``sources``);
-it is never read as "no relation".
+Then ``report.summary`` over all patients. Patients are processed one at a time; nothing is ranked, filtered, grouped,
+enriched or reduced. An unavailable source makes the dependent relations unavailable and is recorded in the run
+(``sources``); it is never read as "no relation".
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from semgen.concept_model import ConceptModel, load_concept_model
-from semgen.construction import ConstructionError, PatientMotif, construct
-from semgen.encounter_context import attach
-from semgen.fhir import CodedBuild, Fact, FhirError, load_record
-from semgen.identification import Candidate, IdentificationResult, identify
-from semgen.knowledge import OptimusKG
+from semgen.bucketing.refrange import MayoSource, open_mayo
+from semgen.construction.construct import ConstructionError, PatientMotif, construct
+from semgen.identification.identify import Candidate, identify
+from semgen.identification.relations import Sources
+from semgen.ingestion.fhir import CodedBuild, Fact, FhirError, load_record
+from semgen.ingestion.record_view import record_summary
+from semgen.knowledge.optimuskg import OptimusKG
 from semgen.model import Subject
-from semgen.record_view import record_summary
-from semgen.refrange import MayoSource, open_mayo
-from semgen.relations import Sources
-from semgen.report import summary
-from semgen.retention import MotifFacts, RetentionReview, assess
-from semgen.snomed import Hierarchy, load_rf2
-from semgen.terminology import MotifPolicy, Terminology, load_policy
-from semgen.umls import UmlsIndex
+from semgen.reporting.report import summary
+from semgen.reporting.trace import LOG, StageClock, trace_patient
+from semgen.terminology.concept_model import ConceptModel, load_concept_model
+from semgen.terminology.reconciliation import MotifPolicy, Terminology, load_policy
+from semgen.terminology.snomed import Hierarchy, load_rf2
+from semgen.terminology.umls import UmlsIndex
 
-STAGES = ("patient_graph", "normative_bucketing", "terminology_reconciliation", "motif_identification",
-          "patient_constrained_motif_construction", "attribute_removal")
+STAGES = ("patient_graph_preparation", "concept_resolution", "motif_identification", "motif_construction")
 SNOMED = "http://snomed.info/sct"
 
 
@@ -69,13 +66,12 @@ class ConstructSources:
             "mayo": ({"sha256": self.mayo.sha256, "test_map_sha256": self.mayo.test_map_sha256} if self.mayo
                      else "not_configured"),
             "relations_available": {
-                "R1_phenotype": self.kg is not None,
-                "R2_indication": self.kg is not None and self.umls is not None,
-                "R3_medrt": self.umls is not None,
-                "R4_snomed_disease_disease": self.concept_model is not None,
-                "R5_snomed_has_focus": self.concept_model is not None and self.hierarchy is not None,
-                "R6_snomed_measurement": self.concept_model is not None and self.hierarchy is not None},
-            "enrichment_available": self.kg is not None,
+                "disease_phenotype_optimuskg": self.kg is not None,
+                "disease_medication_optimuskg_indication": self.kg is not None,
+                "disease_medication_medrt": self.umls is not None,
+                "disease_measurement_snomed": self.concept_model is not None and self.hierarchy is not None,
+                "disease_procedure_snomed_has_focus": self.concept_model is not None and self.hierarchy is not None,
+                "disease_disease_references": self.concept_model is not None or self.kg is not None},
         }
 
 
@@ -96,9 +92,7 @@ class PatientRun:
     bucket_counts: dict
     derived: tuple = ()                  # every derived statement of the patient with its status and support
     finding_checks: dict = field(default_factory=dict)   # HDS finding agreement with the normative bucket -> count
-    record: dict = field(default_factory=dict)           # the original record as stated (``semgen.record_view``)
-    context: dict = field(default_factory=dict)          # the recorded events by stay and encounter, once each
-    patterns: tuple = ()                                 # context-only disease patterns and unresolved records
+    record: dict = field(default_factory=dict)           # the original record as stated (``semgen.ingestion.record_view``)
 
 
 @dataclass(frozen=True)
@@ -133,11 +127,17 @@ def _prepare_umls(t: Terminology, facts: Sequence[Fact]) -> None:
     t.umls.prepare(codes, cuis)
 
 
-def _retention_facts(motifs: Sequence[PatientMotif], ident: IdentificationResult) -> dict[str, MotifFacts]:
-    """Per motif, what attribute removal reads: relation frequencies and definitional relations."""
-    freq = {r.relation_id: r.frequency for r in ident.relations}
-    definitional = frozenset(r.relation_id for r in ident.relations if r.definitional)
-    return {m.motif_id: MotifFacts(freq, definitional) for m in motifs}
+def _log_sources(sources: ConstructSources) -> None:
+    """INFO: which knowledge sources the run has; WARNING for each one that is unavailable (its relations are then
+    unavailable, never read as "no relation")."""
+    d = sources.describe()
+    for key in ("optimuskg", "umls_index", "snomed", "snomed_concept_model"):
+        if d[key] == "not_configured":
+            LOG.warning("source %s is not configured: the relations that need it are unavailable", key)
+    if d["mayo"] == "not_configured":   # optional and normally off: bucketing then blocks `reference_source_unavailable`
+        LOG.info("source mayo is not configured: observations without their own reference range are not bucketed")
+    LOG.info("run started at %s: sources=%s", time.strftime("%Y-%m-%dT%H:%M:%S"),
+             {k: ("configured" if v != "not_configured" else v) for k, v in d.items() if k != "relations_available"})
 
 
 def _graph_summary(record) -> dict:
@@ -151,8 +151,9 @@ def _graph_summary(record) -> dict:
 
 
 def run_construct(sources: ConstructSources, patients: Sequence[str] | None = None,
-                  reviews: dict[tuple[str, str], RetentionReview] | None = None) -> ConstructRun:
-    """Every selected patient (default: every raw bundle) through every stage. Unknown ids raise ``FhirError``."""
+                  trace: Sequence[str] | None = None) -> ConstructRun:
+    """Every selected patient (default: every raw bundle) through every stage. Unknown ids raise ``FhirError``.
+    ``trace`` names the patients whose per-disease trace is logged at DEBUG (``semgen.reporting.trace``; none: all)."""
     build = CodedBuild(sources.fhir_coded)
     available = build.patient_ids()
     selected = list(patients) if patients is not None else available
@@ -165,17 +166,27 @@ def run_construct(sources: ConstructSources, patients: Sequence[str] | None = No
     src = Sources(sources.policy, sources.kg, sources.umls, sources.hierarchy, sources.concept_model)
     kg_version = sources.kg.digest if sources.kg else None
     runs = []
+    clock = StageClock()
+    _log_sources(sources)
     for pid in selected:
-        record = load_record(build, pid)                                                      # stage 1
-        _prepare_umls(terms, record.facts)
-        ident = identify(record, terms, src, mayo=sources.mayo, subject=Subject(sex=record.gender))   # stages 2-4
-        try:
-            motifs = construct(ident, terms, policy_version=sources.policy.version, kg_version=kg_version)  # 5
-        except ConstructionError as e:
-            raise ConstructRunError(str(e)) from e
-        motifs, context, patterns = attach(motifs, ident, terms)                                     # 5 (context)
-        facts_by_key = _retention_facts(motifs, ident)
-        motifs = tuple(assess(m, facts_by_key[m.motif_id], sources.policy, reviews) for m in motifs)   # stage 6
+        with clock.stage("patient_graph_preparation"):
+            record = load_record(build, pid)                                                  # stage 1
+        clock.count("patient_graph_preparation", inputs=1, outputs=len(record.facts))
+        with clock.stage("concept_resolution..motif_identification"):
+            _prepare_umls(terms, record.facts)
+            ident = identify(record, terms, src, mayo=sources.mayo, subject=Subject(sex=record.gender))   # stages 1-3
+        clock.count("concept_resolution..motif_identification", inputs=len(record.facts),
+                    outputs=len(ident.candidates))
+        with clock.stage("motif_construction"):
+            try:
+                motifs = construct(ident, terms, policy_version=sources.policy.version, kg_version=kg_version)  # 4
+            except ConstructionError as e:
+                raise ConstructRunError(str(e)) from e
+        clock.count("motif_construction", inputs=len(ident.matched), outputs=len(motifs))
+        if record.unresolved:
+            LOG.warning("%d clinical record(s) of a patient could not be resolved (see unresolved_records in the "
+                        "report; -vv --trace-patient ID names them)", len(record.unresolved))
+        trace_patient(pid, record, ident, motifs, trace)
         status: dict[str, int] = {}
         counts: dict[str, int] = {}
         for b in ident.buckets.values():
@@ -188,7 +199,8 @@ def run_construct(sources: ConstructSources, patients: Sequence[str] | None = No
         runs.append(PatientRun(pid, dict(record.source_sha256), _graph_summary(record), ident.candidates,
                                ident.diagnoses, ident.relations, ident.mappings, motifs, record.unresolved,
                                dict(sorted(status.items())), dict(sorted(counts.items())), ident.derived,
-                               dict(sorted(checks.items())), record_summary(record), context, tuple(patterns)))
+                               dict(sorted(checks.items())), record_summary(record)))
+    clock.log(len(runs))
     return ConstructRun(patients=tuple(runs), sources=sources.describe(), coded_build=coded,
                         policy_version=sources.policy.version, policy_sha256=sources.policy.sha256,
                         report=summary(runs))

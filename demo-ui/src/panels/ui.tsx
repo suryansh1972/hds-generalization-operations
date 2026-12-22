@@ -24,11 +24,3 @@ export function Facts({ rows }: { rows: [string, ReactNode][] }) {
     </dl>
   );
 }
-
-/** whether a motif's qualifying support is exact, broader (parent disease) or both */
-export function breadth(m: { members: { role: string; supporting?: string[] }[] }, relations: Map<string, { evidence_class: string }>) {
-  const used = m.members.filter((x) => x.role === "attribute").flatMap((x) => x.supporting ?? [])
-    .map((i) => relations.get(i)).filter(Boolean) as { evidence_class: string }[];
-  const broad = used.filter((r) => r.evidence_class === "broader_external").length;
-  return !used.length || !broad ? "exact" : broad === used.length ? "parent only" : "exact + parent";
-}

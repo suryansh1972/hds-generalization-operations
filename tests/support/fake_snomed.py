@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from semgen.concept_model import ConceptModel, Mrcm, MrcmDomain
-from semgen.snomed import Hierarchy
+from semgen.terminology.concept_model import ConceptModel, Mrcm, MrcmDomain
+from semgen.terminology.snomed import Hierarchy
 
 ROOT, DISEASE, MALIG, NEO_BREAST, MAL_THORAX, BRCA = "138875005", "64572001", "363346000", "126926005", "188361007", "254837009"
 DM, T1DM, T2DM, RA, RA_OLD_PARENT = "73211009", "46635009", "44054006", "69896004", "900000000000000001"  # last: inactive
@@ -135,7 +135,7 @@ def fake_concept_model(extra_disorders: tuple[str, ...] = ()) -> ConceptModel:
 def write_fake_rf2(directory: Path) -> Path:
     """Write the fake hierarchy as a minimal RF2 Snapshot (inferred IS-A, FSNs; ``RA_OLD_PARENT`` inactive), so CLI
     runs load exactly ``fake_hierarchy()``. Returns ``directory``."""
-    from semgen.snomed import FSN_TYPE, INFERRED, IS_A
+    from semgen.terminology.snomed import FSN_TYPE, INFERRED, IS_A
     directory.mkdir(parents=True, exist_ok=True)
     ids = sorted(set(FAKE_ISA) | {p for ps in FAKE_ISA.values() for p in ps})
     module, t = "900000000000207008", "\t".join

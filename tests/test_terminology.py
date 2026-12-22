@@ -1,15 +1,14 @@
-"""Terminology reconciliation (semgen.terminology), the UMLS index (semgen.umls) and the policy rules of relations."""
+"""Terminology reconciliation (semgen.terminology.reconciliation), the UMLS index (semgen.terminology.umls) and the policy rules of relations."""
 import gzip
 import zipfile
 
 import pytest
 
-from semgen.fhir import AddedCoding, Coding, Fact
-from semgen.knowledge import OptimusKG, RelationAssertion
-from semgen.relations import approved_indication
-from semgen.retention import frequency_class
-from semgen.terminology import Terminology, load_policy
-from semgen.umls import UmlsIndex, UmlsUnavailable, build_index
+from semgen.identification.relations import approved_indication
+from semgen.ingestion.fhir import AddedCoding, Coding, Fact
+from semgen.knowledge.optimuskg import OptimusKG, RelationAssertion
+from semgen.terminology.reconciliation import Terminology, load_policy
+from semgen.terminology.umls import UmlsIndex, UmlsUnavailable, build_index
 from tests.support import motif_data as D
 
 
@@ -29,7 +28,7 @@ def cond(codes, *added):
 
 @pytest.mark.parametrize("codes,added,relation,accepted", [
     ([(D.ICD10, "E11.9")], (D.SCT, D.T2DM, "MONDO_T2DM"), "exact", True),          # the node's own xref
-    ([(D.ICD10, "E10.9")], (D.SCT, D.T1DM, "MONDO_T1DM"), "kg_broader", True),      # UMLS PAR only
+    ([(D.ICD10, "E10.9")], (D.SCT, D.T1DM, "MONDO_T1DM"), "exact", True),          # the node's own xref
     ([(D.ICD10, "N18.9")], (D.SCT, D.CKD, "MONDO_T1DM"), "uncorroborated", False),  # nothing independent
     # the HDS proposal conflicts with the KG xref; the record's own concept and that xref agree on MONDO_T2DM
     ([(D.ICD10, "E11.9")], (D.SCT, D.T2DM, "MONDO_T1DM"), "exact", True),
@@ -101,7 +100,7 @@ def test_entry_terms_and_suppressed_atoms_are_not_a_codes_meaning(terms):
 def test_ambiguous_code_is_never_one_concept(terms):
     codes = (("ICD10CM", "Z99.9"),)
     assert len(terms.cuis(codes)) == 2 and terms.concept(codes) is None
-    from semgen.identification import _record_key
+    from semgen.identification.identify import _record_key
     assert _record_key(terms, cond([(D.ICD10, "Z99.9")])) == "CODE:ICD10CM|Z99.9"   # the recorded code is the anchor
 
 
@@ -138,7 +137,7 @@ def test_ingredient_corroboration(terms):
 
 
 def _assoc(assertions, phase, refs):
-    from semgen.knowledge import DrugDiseaseAssociation
+    from semgen.knowledge.optimuskg import DrugDiseaseAssociation
     return DrugDiseaseAssociation(release_digest="x", drug="d", disease="D", relation="INDICATION", row=0,
                                   relation_assertions=tuple(RelationAssertion(source=s, relation=r)
                                                             for s, r in assertions),
@@ -156,17 +155,6 @@ def _assoc(assertions, phase, refs):
 ])
 def test_approved_indication(assertions, phase, refs, ok):
     assert approved_indication(_assoc(assertions, phase, refs), load_policy())[0] is ok
-
-
-@pytest.mark.parametrize("value,name", [("HP:0040280", "Obligate"), ("20/20", "Obligate"), ("9/10", "Very frequent"),
-                                        ("3/7", "Frequent"), ("10%", "Occasional"), ("1/30", "Very rare")])
-def test_frequency_classes(value, name):
-    p = load_policy()
-    assert p.section("hpo_frequency_classes")[frequency_class(value, p)]["name"] == name
-
-
-def test_frequency_unclassifiable():
-    assert frequency_class("often", load_policy()) is None
 
 
 def _nlm(path, members):
@@ -206,7 +194,7 @@ def test_record_snomed_code_resolves_when_the_record_codes_name_several_concepts
 def test_record_snomed_resolution_keeps_the_more_specific_diagnosis_apart(terms):
     # UMLS states the SNOMED CT concept broader than the ICD code's: the node is broader, never the same disease
     r = terms.resolve_condition(cond([(D.ICD10, "J45.909"), (D.SCT, D.ASTHMA)]), "disease")
-    assert (r.kg_id, r.relation, r.accepted) == ("MONDO_ASTHMA", "kg_broader", True)
+    assert (r.kg_id, r.relation, r.accepted) == ("MONDO_ASTHMA", "kg_broader", False)
     assert f"umls_rel:PAR/RB:{D.C_ASTHMA_ICD}->{D.C_ASTHMA}" in r.evidence
 
 

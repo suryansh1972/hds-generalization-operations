@@ -14,8 +14,8 @@ from tests.support import motif_data as D
 
 REPO = Path(__file__).resolve().parents[1]
 RF2 = REPO / "tests" / "fixtures" / "rf2"
-FILES = {"run_header.json", "patients.jsonl", "patient_records.jsonl", "encounter_context.jsonl", "context_patterns.jsonl", "candidates.jsonl", "diagnoses.jsonl", "derived_facts.jsonl", "motifs.jsonl",
-         "reduced_motifs.jsonl", "relations.jsonl", "mappings.jsonl", "references.jsonl", "report.json"}
+FILES = {"run_header.json", "patients.jsonl", "patient_records.jsonl", "candidates.jsonl", "diagnoses.jsonl",
+         "derived_facts.jsonl", "motifs.jsonl", "relations.jsonl", "mappings.jsonl", "references.jsonl", "report.json"}
 REAL_ENV = {k: environment().get(k) for k in ("SEMGEN_FHIR_CODED_DIR", "SEMGEN_OPTIMUSKG_DIR",
                                            "SEMGEN_UMLS_INDEX", "SEMGEN_RF2_DIR", "SEMGEN_CACHE_DIR")}
 
@@ -44,12 +44,12 @@ def test_construct_writes_the_contract_files(world, tmp_path, capsys):
     assert cli.main(args(world, out)) == 0
     assert {p.name for p in out.iterdir()} == FILES
     line = capsys.readouterr().out.strip()
-    assert line.startswith("patients=3 candidates=") and "patients_with_motifs=1" in line
+    assert line.startswith("patients=4 anchors=") and "motifs=3" in line and "patients_with_motifs=2" in line
     header = json.loads((out / "run_header.json").read_text())
-    assert header["claim"].startswith("research candidates") and header["policy_version"] == "motif-policy-6"
-    assert header["stages"] == ["patient_graph", "normative_bucketing", "terminology_reconciliation",
-                                "motif_identification", "patient_constrained_motif_construction", "attribute_removal"]
-    assert header["sources"]["relations_available"]["R4_snomed_disease_disease"] is False   # no --rf2: unavailable
+    assert header["claim"].startswith("research candidates") and header["policy_version"] == "motif-policy-8"
+    assert header["stages"] == ["patient_graph_preparation", "concept_resolution", "motif_identification",
+                                "motif_construction"]
+    assert header["sources"]["relations_available"]["disease_procedure_snomed_has_focus"] is False   # no --rf2
     assert str(tmp_path) not in "".join((out / n).read_text() for n in FILES)                 # no local paths
 
 
@@ -79,21 +79,10 @@ def test_bad_patient_selection_is_exit_1(world, tmp_path, extra, capsys):
     assert capsys.readouterr().err.startswith("error:") and not (tmp_path / "out").exists()
 
 
-def test_retention_reviews(world, tmp_path):
-    out = tmp_path / "out"
-    assert cli.main(args(world, out)) == 0
-    m = next(json.loads(x) for x in (out / "motifs.jsonl").read_text().splitlines()
-             if json.loads(x)["disease_key"] == "KG:MONDO_T1DM")
-    attr = next(a for a in m["members"] if a["kind"] == "measurement_phenotype")
-    reviews = tmp_path / "reviews.json"
-    reviews.write_text(json.dumps([{"motif_id": m["motif_id"], "attribute_id": attr["attribute_id"],
-                                    "attribute_retained": False, "review_id": "R1", "reason": "redundant"}]))
-    out2 = tmp_path / "out2"
-    assert cli.main(args(world, out2, "--retention-reviews", str(reviews))) == 0
-    assert '"attribute_retained":false' in (out2 / "motifs.jsonl").read_text()
-    assert json.loads((out2 / "run_header.json").read_text())["retention_reviews_sha256"]
-    reviews.write_text("[{}]")
-    assert cli.main(args(world, tmp_path / "out3", "--retention-reviews", str(reviews))) == 1
+def test_the_retention_option_is_gone(world, tmp_path):
+    with pytest.raises(SystemExit) as e:
+        cli.main(args(world, tmp_path / "out", "--retention-reviews", str(tmp_path / "r.json")))
+    assert e.value.code == 2
 
 
 def test_out_not_empty_is_exit_1(world, tmp_path, capsys):
@@ -167,8 +156,8 @@ def test_removed_generalization_commands_are_gone(old):
 
 
 def test_cli_and_library_run_the_same_pipeline(world, tmp_path):
-    from semgen.export import construct_documents, construct_header
     from semgen.pipeline import open_sources, run_construct
+    from semgen.reporting.export import construct_documents, construct_header
     out = tmp_path / "out"
     assert cli.main(args(world, out)) == 0
     run = run_construct(open_sources(fhir_coded=world["coded"], optimuskg=world["kg"],
@@ -194,43 +183,35 @@ def test_real_mimic_invariants(tmp_path, monkeypatch):
     motifs = [json.loads(x) for x in (out / "motifs.jsonl").read_text().splitlines()]
     rels = {json.loads(x)["relation_id"]: json.loads(x) for x in (out / "relations.jsonl").read_text().splitlines()}
     assert report["patients"] == 100 and report["motifs"] == len(motifs)
-    qualified = report["candidates_by_status"]["qualified"]       # a dependent disease is represented in its cause's motif
-    assert report["motifs"] + report["qualified_diseases_represented_only_within_other_motifs"] == qualified
-    assert report["diagnosis_facts_of_qualified_diseases_missing_from_motifs"] == 0
+    assert report["motifs"] + report["unmatched_anchors"] == report["candidates"]
     assert report["diagnosis_facts"] == 5051                       # every Condition of the demo is assessed
+    assert report["unrecorded_kg_nodes_in_motifs"] == 0
     for m in motifs:                                               # every motif: connected support, typed relations
         attrs = [a for a in m["members"] if a["role"] == "attribute"]
-        assert all(rels[r]["qualifies"] for a in attrs for r in a["supporting"])
-        assert attrs or any(rels[r]["qualifies"] for d in m["dependencies"] for r in d["relation_ids"])
-        assert [d["role"] for d in m["diseases"]][0] == "anchor" and len(m["diseases"]) == len(
-            [x for x in m["members"] if x["role"] == "disease_concept"])
-        assert not any(a["role"] in ("context_concept", "kg_phenotype") for a in m["members"])   # record-only nodes
+        assert attrs and all(rels[r]["matched"] for a in attrs for r in a["supporting"])
+        assert {x["role"] for x in m["members"]} <= {"patient", "diagnosis", "disease_concept", "attribute",
+                                                     "observation", "bucket"}
+        assert len([x for x in m["members"] if x["role"] == "disease_concept"]) == 1
         assert m["claim"] == "research_candidate"
-        assert len({m["motif_id"] for m in motifs}) == len(motifs)
-    assert {x["evidence_class"] for x in rels.values() if x["qualifies"]} <= {"applicable_external",
-                                                                              "broader_external",
-                                                                              "terminology_definition"}
-    for r in rels.values():   # broader support is always labelled as such, never as an exact indication
-        assert (r["evidence_class"] == "broader_external") == (r["qualifies"] and "broader_parent" in r["relation_type"])
+    assert len({m["motif_id"] for m in motifs}) == len(motifs)
+    assert not any(x["relation_type"].endswith(("_broader_parent", "_kg_parent")) for x in rels.values())
+    assert all(x["matched"] or x["reason"] for x in rels.values())
 
 
-def test_annotate_marks_every_item_with_source_addition_and_retain_flag(world, tmp_path, capsys):
+def test_annotate_marks_every_item_with_source_and_addition(world, tmp_path, capsys):
     run, ann = tmp_path / "run", tmp_path / "ann"
     assert cli.main(args(world, run)) == 0
     assert cli.main(["annotate", str(run), "--out", str(ann)]) == 0
-    assert capsys.readouterr().out.strip().endswith("motifs=2 patients=1")
+    assert capsys.readouterr().out.strip().endswith("motifs=3 patients=2")
     motifs = [json.loads(x) for x in (run / "motifs.jsonl").read_text().splitlines()]
     annotated = [json.loads(x) for x in (ann / "motifs_annotated.jsonl").read_text().splitlines()]
     assert [a["motif_id"] for a in annotated] == [m["motif_id"] for m in motifs]
     for m, a in zip(motifs, annotated):
         assert [i["member_id"] for i in a["items"]] == [x["member_id"] for x in m["members"]]
         for i, x in zip(a["items"], m["members"]):
-            assert i["retain_flag"] in {"RETAIN", "REMOVE", "UNDECIDED", "NOT_SUBJECT_TO_REMOVAL"}
             assert i["is_addition"] == (i["source"] != "patient_record")
-            if x["role"] == "context_concept":
-                assert i["source"] == "optimuskg_enrichment" and i["added_by_stage"].startswith("5")
             if x["role"] in {"patient", "diagnosis", "observation"}:
-                assert i["source"] == "patient_record" and i["retain_flag"] == "NOT_SUBJECT_TO_REMOVAL"
+                assert i["source"] == "patient_record" and not i["is_addition"]
     assert {"motif_items.tsv", "motif_links.tsv", "summary.json", "readable"} <= {p.name for p in ann.iterdir()}
 
 

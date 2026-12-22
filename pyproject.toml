@@ -80,10 +80,10 @@ known-first-party = ["semgen", "tests"]
 
 [tool.mypy]
 python_version = "3.12"
-# Every module except the preserved normative-bucketing algorithm (refrange.py), whose Optional narrowing predates
+# Every module except the preserved normative-bucketing algorithm (bucketing/refrange.py), whose Optional narrowing predates
 # this gate and is kept unchanged on purpose.
 files = ["src/semgen"]
-exclude = ["src/semgen/refrange\\.py$"]
+exclude = ["src/semgen/bucketing/refrange\\.py$"]
 follow_imports = "silent"
 ignore_missing_imports = true
 warn_unused_ignores = true

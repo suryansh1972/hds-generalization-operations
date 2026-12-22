@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from semgen.bucketing.refrange import MAYO_SHA256, MayoSource, RangeSelection, open_mayo, select_range
 from semgen.model import AppliesTo, Blocked, Interval, Node, ReferenceRange, Subject, TestIdentity
-from semgen.refrange import MAYO_SHA256, MayoSource, RangeSelection, open_mayo, select_range
 from semgen.settings import ConfigError, env_path
 from tests.support import mayo_fixture
 

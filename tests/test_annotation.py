@@ -1,10 +1,10 @@
-"""Annotation applicability and frequency rules (semgen.annotation). Their effect on motifs: tests/test_motifs.py."""
+"""Annotation applicability and frequency rules (semgen.knowledge.annotation). Their effect on motifs: tests/test_motifs.py."""
 from __future__ import annotations
 
 import pytest
 
-from semgen import annotation
-from semgen.knowledge import PhenotypeAssociation
+from semgen.knowledge import annotation
+from semgen.knowledge.optimuskg import PhenotypeAssociation
 
 
 @pytest.mark.parametrize("values,status", [

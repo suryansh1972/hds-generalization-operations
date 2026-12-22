@@ -1,5 +1,37 @@
-import type { Run } from "../types";
+import { GROUPS, groupOf } from "../graph/build";
+import type { Motif, Run } from "../types";
 import { words } from "./ui";
+
+/** good first motifs to open: several kinds of matched attribute, small enough to read, one per patient */
+export function featuredMotifs(run: Run, n = 8): Motif[] {
+  const all = [...run.motifs.values()].flat();
+  const score = (m: Motif) => {
+    const attrs = m.members.filter((x) => x.role === "attribute");
+    const kinds = new Set(attrs.map((a) => a.kind)).size;
+    const ids = new Set(attrs.map((a) => a.member_id));
+    const between = m.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && (e.records?.length ?? 0) > 0).length;
+    return attrs.length > 10 ? -1 : kinds * 10 + Math.min(attrs.length, 6) + ((m.disease_links?.length ?? 0) > 0 ? 1 : 0) + Math.min(between, 4) * 2;
+  };
+  const ranked = all.map((m) => ({ m, s: score(m) })).filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s || a.m.motif_id.localeCompare(b.m.motif_id));
+  const seen = new Set<string>(), out: Motif[] = [];
+  for (const { m } of ranked) {
+    if (seen.has(m.patient_id)) continue;
+    seen.add(m.patient_id); out.push(m);
+    if (out.length === n) break;
+  }
+  return out;
+}
+
+export function AttributeKinds({ motif }: { motif: Motif }) {
+  const attrs = motif.members.filter((x) => x.role === "attribute");
+  const by = attrs.reduce<Record<string, number>>((acc, a) => { const g = groupOf(a); acc[g] = (acc[g] ?? 0) + 1; return acc; }, {});
+  return (
+    <span className="kinds" title={Object.entries(by).map(([g, k]) => `${k} ${GROUPS[g as keyof typeof GROUPS].label.toLowerCase()}`).join(", ")}>
+      {Object.keys(by).sort().map((g) => <i key={g} style={{ "--node": GROUPS[g as keyof typeof GROUPS].color } as React.CSSProperties} />)}
+    </span>
+  );
+}
 
 function Bars({ title, data }: { title: string; data: Record<string, number> }) {
   const rows = Object.entries(data ?? {}).sort((a, b) => b[1] - a[1]);
@@ -15,39 +47,65 @@ function Bars({ title, data }: { title: string; data: Record<string, number> }) 
   );
 }
 
-export function Overview({ run, onOpen }: { run: Run; onOpen: (patient: string) => void }) {
+export function Overview({ run, onOpen, onOpenMotif }: {
+  run: Run; onOpen: (patient: string) => void; onOpenMotif: (patient: string, motif: string) => void;
+}) {
   const r = run.report;
   const kpis: [string, number | undefined, string][] = [
-    ["motifs", r.motifs, "qualified disease groups"],
-    ["multi-disease motifs", r.multi_disease_motifs, "linked by SNOMED CT dependencies"],
+    ["motifs", r.motifs, "matched recorded diseases"],
+    ["unmatched anchors", r.unmatched_anchors, "recorded diseases with no motif"],
     ["patients with motifs", r.patients_with_motifs, `of ${r.patients ?? run.patients.length}`],
-    ["contextual only", r.candidates_by_status?.contextual_only, "candidates, not motifs"],
-    ["isolated", r.candidates_by_status?.isolated, "no typed relation"],
-    ["knowledge rows", r.knowledge_rows_between_members, "between recorded concepts"],
+    ["matched relations", r.matched_relation_records, "eligible knowledge relationships"],
+    ["unsupported matches", r.unmatched_relation_records, "kept with their reason"],
+    ["disease links", r.disease_links, "references, never merged"],
     ["unrecorded KG nodes", r.unrecorded_kg_nodes_in_motifs, "in motifs"],
   ];
   const busiest = [...run.patients].sort((a, b) => b.motifs - a.motifs);
+  const featured = featuredMotifs(run);
   return (
     <div className="overview">
       <h2>Run overview</h2>
       <p className="note">Research candidates built from the patient's recorded concepts; knowledge only relates them. Not clinically validated.</p>
+      <div className="hero">
+        <h4>One motif = one recorded disease + the patient's own records that knowledge ties to it</h4>
+        <ol>
+          <li>Pick a motif below (or a patient on the left).</li>
+          <li>The graph reads left to right: patient → diagnosis records → disease → matched drugs, lab findings, symptoms, procedures → the measured values.</li>
+          <li>Each blue arrow is one knowledge relationship, named as its source states it (e.g. <i>indication</i>, <i>may be treated by</i>, <i>interprets</i>). Click it for the evidence.</li>
+          <li>Pink dashed arcs relate two of the patient's records to each other (e.g. two drugs that interact, a drug that may treat a finding). They connect members; they never add one.</li>
+          <li>Open <b>How this motif was built</b> on the right: the steps from recorded diagnosis to every member, in plain sentences, with what the motif does not claim.</li>
+          <li>Orange dashed boxes are other recorded diseases the anchor is related to: references, never merged.</li>
+          <li>Lab values are marked low / normal / high against the lab's own range. A lab finding (e.g. <i>platelet count below reference range</i>) appears only when the data provider interpreted the result and that interpretation agrees with the mark. SemGen never turns a value into a finding or a diagnosis.</li>
+        </ol>
+      </div>
+      {featured.length > 0 && (
+        <section className="card">
+          <h4>Start here: example motifs</h4>
+          <div className="featured">
+            {featured.map((m) => {
+              const attrs = m.members.filter((x) => x.role === "attribute");
+              return (
+                <button key={m.motif_id} onClick={() => onOpenMotif(m.patient_id, m.motif_id)}>
+                  <b>{m.disease_label}</b>
+                  <small><AttributeKinds motif={m} /> {attrs.length} matched attribute{attrs.length === 1 ? "" : "s"} · {m.patient_id}</small>
+                  <small>{attrs.slice(0, 3).map((a) => a.label).join(", ")}{attrs.length > 3 ? "…" : ""}</small>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <div className="kpis">
         {kpis.map(([label, n, sub]) => (
           <div key={label} className="kpi"><b>{n?.toLocaleString() ?? "–"}</b><span>{label}</span><small>{sub}</small></div>
         ))}
       </div>
       <div className="cards">
-        <Bars title="Motifs by relation type" data={r.motifs_by_relation_type} />
-        <Bars title="Disease grouping relations" data={r.grouping_dependencies_by_relation_type} />
-        <Bars title="Knowledge rows between recorded concepts, by seed" data={r.knowledge_rows_between_members_by_seed_type} />
-        <Bars title="Interactions by recorded exposure" data={r.interaction_rows_by_basis_and_exposure} />
-        <Bars title="Disease grouping by category" data={r.grouping_links_by_category} />
-        <Bars title="How motifs are supported" data={r.motifs_by_support_breadth} />
+        <Bars title="Matched relations by type" data={r.matched_relations_by_type} />
         <Bars title="Patient attributes in motifs" data={r.grounded_attributes_by_kind} />
-        <Bars title="Knowledge rows between members, by category" data={r.knowledge_rows_between_members_by_category} />
-        <Bars title="Relationships to concepts recorded outside the motif" data={r.relationships_to_recorded_concepts_by_category} />
-        <Bars title="Why those concepts are not members" data={r.relationships_to_recorded_concepts_by_membership} />
-        <Bars title="Removed in reduced views" data={r.removed_by_reason} />
+        <Bars title="Anchors without a motif, by coverage reason" data={r.unmatched_anchors_by_coverage_reason} />
+        <Bars title="Unsupported matches, by reason" data={r.unmatched_relations_by_reason} />
+        <Bars title="Disease links by type" data={r.disease_links_by_relation_type} />
         <section className="card">
           <h4>Patients with most motifs</h4>
           <div className="tiles">

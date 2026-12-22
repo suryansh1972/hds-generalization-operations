@@ -8,14 +8,15 @@ fact   stay    record / HDS reading                                       expect
 =====  ======  ========================================================  =================================================
 c1     E1      ICD-10-CM E11.9, HDS SNOMED T2DM + MONDO_T2DM              anchor KG:MONDO_T2DM (exact: node xref E11.9)
 c2     E3      ICD-10-CM E11.9 again                                      same anchor (grouping across stays)
-c3     E1b     ICD-10-CM E10.9, HDS MONDO_T1DM                            anchor KG:MONDO_T1DM (kg_broader via UMLS PAR)
+c3     E1b     ICD-10-CM E10.9, HDS MONDO_T1DM                            anchor KG:MONDO_T1DM (exact: node xref E10.9)
 c4     E1      ICD-10-CM R50.9 (T184), HDS HP_FEVER                       symptom; the T2DM row for it is negated
-c5     E3      ICD-10-CM N18.9 + raw SNOMED CKD, no HDS node              record anchor; R4 with c6
+c5     E3      ICD-10-CM N18.9 + raw SNOMED CKD, no HDS node              record anchor; disease link with c6
 c6     E1      raw SNOMED "anaemia due to CKD"                            record anchor; R4 due_to -> CKD
 c6b    E3      the same anaemia again                                     same anchor; one CKD attribute, 2 occurrences
 c7     E1      ICD-10-CM R99, HDS OBA_1                                   OBA node: not a disease -> record anchor
 o1     E3      glucose 250 (70-100), finding HP_HYPERGLY                  R1: T1DM exact, T2DM HPO descendant
-o2     E1      glucose 90 (70-100)                                        context measurement only
+o2     E1      glucose 90 (70-100)                                        within range: no phenotype
+o4     E3      glucose 260 (70-100), finding HP_COURSE                    a DIS-PHE row with aspect C only: unmatched
 o3     none    glucose 300 (70-100), finding HP_HYPERGLY                  no_stay_context
 m1,m2  E1, E3  RxNorm metformin, HDS SNOMED substance + CHEMBL_MET        R2 DrugCentral T2DM, R3 MED-RT T2DM
 p1     E1      raw SNOMED procedure focused on T2DM                       R5 exact
@@ -23,7 +24,10 @@ p2     E3      raw SNOMED procedure focused on diabetes (ancestor)        R5 dis
 =====  ======  ========================================================  =================================================
 
 ``SYN-2``: one ICD-10-CM disease without any relation (zero motifs). ``SYN-3``: a dangling encounter reference and a
-resource of another subject (reported, not facts).
+resource of another subject (reported, not facts). ``SYN-4``: T2DM, metformin and a low glucose whose HP_DRUGONLY
+reading is related only to the drug (DRG-PHE: never a member); diabetes (parent of T2DM in the KG and in SNOMED CT: a
+disease link, no attributes, no motif); asthma, mapped only to a broader node (kg_broader: not an identity, so the
+node's phenotype and indication rows are never matched).
 """
 from __future__ import annotations
 
@@ -35,9 +39,9 @@ from pathlib import Path
 
 import polars as pl
 
-from semgen.concept_model import ConceptModel
-from semgen.snomed import Hierarchy
-from semgen.umls import INDEX_VERSION
+from semgen.terminology.concept_model import ConceptModel
+from semgen.terminology.snomed import Hierarchy
+from semgen.terminology.umls import INDEX_VERSION
 from tests.support.optimuskg import context_edge, disease_gene_row, write_release
 
 ICD10, ICD9, SCT = "http://hl7.org/fhir/sid/icd-10-cm", "http://hl7.org/fhir/sid/icd-9-cm", "http://snomed.info/sct"
@@ -84,7 +88,7 @@ C_T2DM, C_T1DM_NOC, C_T1DM, C_FEVER, C_CKD, C_ANEMIA_CKD, C_MET, C_R99, C_ABN = 
     "C0000001", "C0000010", "C0000011", "C0000040", "C0000020", "C0000030", "C0000100", "C0000050", "C0000060")
 # independent resolution: I10 -> one concept -> exactly one KG disease node (no HDS proposal needed); E78.5 -> one
 # concept whose KG node is contradicted by another node's ICD cross-reference (the unspecified -> familial trap)
-C_HTN, C_HLD = "C0000080", "C0000090"
+C_HTN, C_HLD, C_DM = "C0000080", "C0000090", "C0000002"
 C_ASTHMA_ICD, C_ASTHMA, C_MIGRAINE_ICD, C_MIGRAINE = "C0000410", "C0000411", "C0000412", "C0000413"
 
 
@@ -100,7 +104,8 @@ def write_umls(root: Path) -> Path:
              ("C0000300", "ICD10CM", "Z99.9"), ("C0000301", "ICD10CM", "Z99.9"),   # one code, two preferred concepts
              (C_HTN, "ICD10CM", "I10"), (C_HLD, "ICD10CM", "E78.5"), ("C0000095", "ICD10CM", "Q99.9"),
              (C_ASTHMA_ICD, "ICD10CM", "J45.909"), (C_ASTHMA, "SNOMEDCT_US", ASTHMA),
-             (C_MIGRAINE_ICD, "ICD10CM", "G43.909"), (C_MIGRAINE, "SNOMEDCT_US", MIGRAINE)]
+             (C_MIGRAINE_ICD, "ICD10CM", "G43.909"), (C_MIGRAINE, "SNOMEDCT_US", MIGRAINE), (C_DM, "ICD10CM", "E14.9"),
+             ("C0000401", "HPO", "HP:DRUGONLY")]
     tty = {"DRUGBANK": "IN", "SNOMEDCT_US": "FN"}
     rows = [(c, s, k, tty.get(s, "PT"), "N") for c, s, k in conso]
     rows += [("C0000999", "ICD10CM", "E11.9", "ET", "N"),    # an entry term in another concept: never the code's meaning
@@ -110,7 +115,7 @@ def write_umls(root: Path) -> Path:
     sty = [(C_T2DM, "T047"), (C_T1DM_NOC, "T047"), (C_T1DM, "T047"), (C_FEVER, "T184"), (C_CKD, "T047"),
            (C_ANEMIA_CKD, "T047"), (C_MET, "T121"), (C_R99, "T047"), (C_ABN, "T033"), ("C0000070", "T047"),
            (C_HTN, "T047"), (C_HLD, "T047"), (C_ASTHMA_ICD, "T047"), (C_ASTHMA, "T047"), (C_MIGRAINE_ICD, "T047"),
-           (C_MIGRAINE, "T047")]
+           (C_MIGRAINE, "T047"), (C_DM, "T047")]
     pl.DataFrame(sty, schema=["cui", "tui"], orient="row").write_parquet(root / "sty.parquet")
     rel = [(C_T1DM_NOC, C_T1DM, "PAR", "", "SNOMEDCT_US"),          # the KG node's concept is broader than E10.9
            (C_T2DM, C_MET, "RO", "may_treat", "MED-RT"),              # disease CUI1, drug CUI2 (the real orientation)
@@ -152,7 +157,7 @@ def write_kg(root: Path) -> Path:
         root,
         diseases=[{"id": "MONDO_T2DM", "xrefs": ["ICD10CM:E11.9", "UMLS:C0000001", "OMIM:1"],
                    "therapeutic_areas": ["EFO_0000589"]},
-                  {"id": "MONDO_T1DM", "xrefs": ["UMLS:C0000011", "OMIM:1"]},
+                  {"id": "MONDO_T1DM", "xrefs": ["ICD10CM:E10.9", "UMLS:C0000011", "OMIM:1"]},
                   {"id": "OBA_1", "xrefs": ["UMLS:C0000050"], "therapeutic_areas": ["EFO_0001444"]},
                   {"id": "MONDO_LONE", "xrefs": ["ICD10CM:K00.0"]},
                   {"id": "MONDO_DM", "xrefs": ["UMLS:C0000002"]},
@@ -169,25 +174,35 @@ def write_kg(root: Path) -> Path:
                   {"id": "MONDO_ANAEMIA_B", "xrefs": [f"UMLS:{C_ANEMIA_CKD}"]}],
         phenotypes=[{"id": "HP_FEVER", "xrefs": ["UMLS:C0000040"], "version": "2025-05-06"},
                     {"id": "HP_HYPERGLY", "version": "2025-05-06"}, {"id": "HP_ABN", "version": "2025-05-06"},
-                    {"id": "HP_OTHER", "version": "2025-05-06"}],
+                    {"id": "HP_OTHER", "version": "2025-05-06"}, {"id": "HP_COURSE", "version": "2025-05-06"},
+                    {"id": "HP_DRUGONLY", "version": "2025-05-06"}],
         drugs=[{"id": "CHEMBL_MET", "source_ids": ["DB00331", "123"]}, {"id": "CHEMBL_A", "source_ids": ["DB00001"]},
                {"id": "CHEMBL_B", "source_ids": ["DB00002"]},
                {"id": "CHEMBL_Z", "source_ids": ["DB00077"]}],
         disease_phenotype=[dp("MONDO_T1DM", "HP_HYPERGLY", frequency=["HP:0040281"]),
-                           dp("MONDO_T2DM", "HP_ABN", references=["PMID:1"]),
+                           dp("MONDO_T2DM", "HP_ABN"),                                   # cites OMIM:1, a record of T2DM: applicable
                            dp("MONDO_T2DM", "HP_FEVER", qualifier_not=True),
                            dp("MONDO_T2DM", "HP_OTHER", references=["OMIM:999"]),
+                           dp("MONDO_T2DM", "HP_COURSE", aspect=["C"]),                  # clinical course, not a phenotype
+                           dp("MONDO_ASTHMA", "HP_DRUGONLY"),                            # matched only through a broader node
                            dp("MONDO_OTHER", "HP_HYPERGLY", references=["PMID:2"]),
                            dp("MONDO_ANAEMIA_A", "HP_HYPERGLY", references=["PMID:3"]),     # a recorded disease, by concept
-                           dp("MONDO_ANAEMIA_B", "HP_HYPERGLY", references=["PMID:4"], qualifier_not=True)],      # a phenotype of the record that another disease has
+                           dp("MONDO_ANAEMIA_B", "HP_HYPERGLY", references=["PMID:4"], qualifier_not=True),      # a phenotype of the record that another disease has
+                           # literature only (source_mapped): the curation unit cannot be verified, never membership
+                           dp("MONDO_T2DM", "HP_HYPERGLY", references=["PMID:1"])],
         drug_disease=[dd("CHEMBL_MET", "MONDO_T2DM", [("DRUG_CENTRAL", "INDICATION")], None, []),
                       dd("CHEMBL_MET", "MONDO_OTHER", [("DRUG_CENTRAL", "INDICATION")], None, []),   # unrecorded disease
                       dd("CHEMBL_MET", "MONDO_T1DM", [("OPEN_TARGETS", "INDICATION")], 3.0, ["NCT1"]),
+                      dd("CHEMBL_MET", "MONDO_ASTHMA", [("DRUG_CENTRAL", "INDICATION")], None, []),
+                      # B is contraindicated for T2DM: a product that contains B has no supported match for T2DM
+                      dd("CHEMBL_B", "MONDO_T2DM", [("DRUG_CENTRAL", "CONTRAINDICATION")], None, [],
+                         relation="CONTRAINDICATION"),
                       # one combination product's label, cited for both of its ingredients
                       dd("CHEMBL_A", "MONDO_T1DM", [("OPEN_TARGETS", "INDICATION")], 4.0, ["label/2020/ab.pdf"]),
                       dd("CHEMBL_B", "MONDO_T1DM", [("OPEN_TARGETS", "INDICATION")], 4.0, ["label/2020/ab.pdf"])],
         phe_parents=[("HP_ABN", "HP_HYPERGLY")],
         context_edges=[context_edge("MONDO_DM", "MONDO_T2DM", "DIS-DIS", "PARENT"),
+                       context_edge("CHEMBL_MET", "HP_DRUGONLY", "DRG-PHE", "INDICATION"),   # drug-phenotype: never membership
                        context_edge("MONDO_HLD", "MONDO_FAMHLD", "DIS-DIS", "PARENT"),
                        context_edge("MONDO_T2DM", "MONDO_T2DM_CHILD", "DIS-DIS", "PARENT"),   # child: not a disease node
                        context_edge("CHEMBL_MET", "GENE_C", "DRG-GEN", "TARGET",
@@ -288,6 +303,7 @@ def syn1() -> list:
            condition("c7", pid, "E1", [coding(ICD10, "R99")], [added(SCT, "9999", "OBA_1")]),
            observation("o1", pid, "E3", 250, 70, 100, "2100-06-02T10:00:00+00:00", hyper),
            observation("o2", pid, "E1", 90, 70, 100, "2100-01-02T10:00:00+00:00"),
+           observation("o4", pid, "E3", 260, 70, 100, "2100-06-03T10:00:00+00:00", [added(HPO, "HP:COURSE", "HP_COURSE")]),
            observation("o3", pid, None, 300, 70, 100, "2100-09-01T10:00:00+00:00", hyper),
            medication("m1", pid, "E1", "2100-01-02T08:00:00+00:00", [added(SCT, MET, "CHEMBL_MET")],
                       dose=(500, "mg", "PO")),
@@ -312,6 +328,17 @@ def syn3() -> list:
     other = _res("Condition", "x1", "SOMEONE-ELSE", None, code={"coding": [coding(ICD10, "E11.9")]})
     return [pid, [condition("g1", pid, "MISSING", [coding(ICD10, "E11.9")], [added(SCT, T2DM, "MONDO_T2DM")]),
                   (other, [])]]
+
+
+def syn4() -> list:
+    pid = "SYN-4"
+    return [pid, [encounter("G1", pid, "2102-01-01T00:00:00+00:00", "2102-01-05T00:00:00+00:00"),
+                  condition("t1", pid, "G1", [coding(ICD10, "E11.9")], [added(SCT, T2DM, "MONDO_T2DM")]),
+                  condition("t2", pid, "G1", [coding(ICD10, "E14.9"), coding(SCT, DM)]),
+                  condition("t3", pid, "G1", [coding(ICD10, "J45.909"), coding(SCT, ASTHMA)]),
+                  observation("u1", pid, "G1", 40, 70, 100, "2102-01-02T10:00:00+00:00",
+                              [added(HPO, "HP:DRUGONLY", "HP_DRUGONLY")]),
+                  medication("n1", pid, "G1", "2102-01-02T08:00:00+00:00", [added(SCT, MET, "CHEMBL_MET")])]]
 
 
 def _bundle(pid: str, items: list) -> dict:
@@ -351,7 +378,7 @@ def write_fhir(root: Path, patients: list | None = None, derived: dict[str, list
     (coded / "bundles").mkdir(parents=True)
     (coded / "derived").mkdir()
     sums = []
-    for pid, items in patients or [syn1(), syn2(), syn3()]:
+    for pid, items in patients or [syn1(), syn2(), syn3(), syn4()]:
         for folder, doc in (("bundles", _bundle(pid, items)),
                             ("derived", {"patient": pid, "facts": (derived or {}).get(pid, [])})):
             data = gzip.compress(json.dumps(doc).encode(), mtime=0)

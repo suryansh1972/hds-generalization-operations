@@ -1,6 +1,6 @@
 # Semgen motif explorer
 
-A local browser app to explore the motifs one `semgen construct` run produced, as graphs. It shows what the pipeline
+A local browser app to explore the disease-centred motifs that one `semgen construct` run produced. It shows what the pipeline
 wrote and adds nothing to it: no node, no link, no ranking. React 18 + Vite + TypeScript, no other dependencies.
 
 ## Run it
@@ -8,53 +8,60 @@ wrote and adds nothing to it: no node, no link, no ranking. React 18 + Vite + Ty
 ```bash
 cd demo-ui
 npm install
-mkdir -p public/run && cp OUT/{run_header.json,report.json,patients.jsonl,candidates.jsonl,motifs.jsonl,reduced_motifs.jsonl,relations.jsonl,derived_facts.jsonl,patient_records.jsonl,encounter_context.jsonl,context_patterns.jsonl} public/run/
+mkdir -p public/run && cp OUT/*.jsonl OUT/*.json public/run/
 npm run dev          # http://127.0.0.1:5173
 ```
 
-`OUT` is the folder `semgen construct --out OUT ...` wrote. A run in `public/run/` opens on start (it is git-ignored:
-patient data is never committed). Without one the app asks for files (select the run's `.jsonl` / `.json` files, at
-least `motifs.jsonl`; or a single API result), or runs the pipeline through `semgen serve` (`POST /v1/construct`,
-loopback only; the dev server proxies it). `npm test` runs the tests, `npm run build` type-checks and builds.
+`OUT` is the folder `semgen construct --out OUT ...` wrote (for example `runs/clinical_edges_2026-12-21`). A run in `public/run/`
+opens on start (it is git-ignored: patient data is never committed). Without one the app asks for files, or runs the pipeline
+through `semgen serve` (`POST /v1/construct`, loopback only). `npm test` runs the tests, `npm run build` type-checks and builds.
+
+## A five-minute demo
+
+The bundled run is `runs/clinical_edges_2026-12-21` (copy its files into `public/run/` as above). Paste these addresses after
+`http://127.0.0.1:5173/`:
+
+| Example | Address | What it shows |
+|---|---|---|
+| **Elevated white blood cell count** (MIMIC-00023), the walkthrough | `#MIMIC-00023/10c571b3c6b19a823b7b/motif` | small and complete: one drug, one lab finding, one member link |
+| **Schizophrenia** (MIMIC-00064) | `#MIMIC-00064/ba72291b7f24fcdde2bf/motif` | four antipsychotics by `indication`, hallucinations by `phenotype present`, six drug–drug interactions between members, a reference to psychosis |
+| **Iron deficiency anemia** (MIMIC-00007) | `#MIMIC-00007/ccbcf893d3d63be039ae/motif` | inferred statements on member–disease edges: pink dashed beside the blue line, `+ is a` (SNOMED CT), not membership |
+| **Asthma** (MIMIC-00055) | `#MIMIC-00055/fba491a9b8bb9822e1f3/motif` | several sources stating one relationship, 14 member links |
+
+Walkthrough on the first example:
+
+1. **Banner** (above the graph). The anchor, *Elevated white blood cell count, unspecified*, recorded once (ICD-10-CM D72.829,
+   SNOMED CT 111583006), and what the motif holds: 1 medication, 1 measurement finding, 1 link between members.
+2. **Graph**, left to right: patient → diagnosis record → disease (red) → *Hydroxycarbamide* (blue) and *Leukocytosis* (green)
+   → the 29 white-blood-cell results. Blue arrows tie a member to the disease; the pink dashed arc relates two members.
+3. **How this motif was built** (right), read top to bottom:
+   1. *The recorded diagnosis* and the concept it resolves to (here the record code's own concept: no KG node is an identity).
+   2. *Why these are in the motif*: hydroxycarbamide (recorded 39×) `may treat` the disease (UMLS MED-RT, stated in both
+      directions, folded to one fact); leukocytosis (29×) `interprets` it (SNOMED CT: the disease interprets the white blood
+      cell count as above the reference range, and the lab's own interpretation agrees). Click a line to select the node.
+   3. *How the members relate to each other*: hydroxycarbamide `may treat` leukocytosis (MED-RT): a connection, not a member.
+   4. *What this motif does not claim*: the statements are knowledge about the concepts, not why the drug was given; plus the
+      statements that were checked and did not support a match.
+4. **Click the pink arc.** The kicker reads *relationship between two members · a connection, not membership*; below are the
+   statement as a sentence, the source's own row ids and the occurrences it rests on. Untick **inferred links** to hide arcs and the pink lines beside anchor edges.
+5. **Click Leukocytosis.** Its codes, the 29 values against the laboratory's range, why it is in the motif and, under *Related
+   to other members*, the arc's statement.
+6. Open **Schizophrenia**: the six arcs between antipsychotics are DrugBank interactions (OptimusKG calls them
+   `SYNERGISTIC_INTERACTION`; DrugBank's own sentence says what the interaction is). The orange dashed box is psychosis, a
+   referenced recorded disease, never merged.
+7. **Without a motif** (second column): the patient's other diseases grouped by why no motif exists. **Patient map**: all
+   motifs of a patient at once. **Original record**: the record before any motif.
+
+The address bar holds `#patient/motif/mode`, so a view can be bookmarked or pasted.
 
 ## What you see
 
-- **Overview**: the run's counts, how motifs are supported (exact, parent-disease only, both), context by category,
-  what attribute removal took out.
-- **Patients** (left): with / without motifs, search; the count is motifs / recorded diseases.
-- **Motifs** (second column): each qualified disease group (titled `anchor + related diseases`, with a "2 diseases" chip),
-  labelled exact / exact + parent / parent only. **Not qualified**
-  lists the recorded diseases that did not qualify, with every relation that was tried and why it fell short.
-  **Context only** lists the context-only disease patterns (recorded diseases no supported motif holds: open one to see
-  its encounter context and why qualification was unavailable) and, collapsed, the unresolved clinical records.
-- **Original record** (centre, the first view of a patient when the run has `patient_records.jsonl`): what the coded build
-  states about the patient before any motif: sex and birth date, the stays, every diagnosis and procedure with its codes,
-  medications and measurements (all events of one item grouped: count, period, doses or value range, recorded reference
-  range). A badge on each diagnosis says what the pipeline made of it (a link to its motif, contextual only, or isolated).
-  Record layer only: HDS-added readings are counted, not listed.
-- **Graph** (centre):
-  - *Motif* draws one disease group: the patient, its diagnosis records, the anchor disease and any related disease
-    (square nodes, an arrow from the dependent to its cause, e.g. anaemia → chronic kidney disease, "due to"), the
-    patient attributes that support them (medications, measurement findings, procedures) and their observations. Every
-    node is recorded or derived for the patient; a link's knowledge rows (class, seed, sources) are in the inspector, and a
-    member's knowledge relationships to concepts recorded outside the motif are listed there, never drawn as nodes.
-    *Recorded concepts* hides knowledge-graph edges; *Knowledge relationships* shows them; *Reduced* shows what attribute removal
-    keeps (edges of a removed member move to the member that stands for it). *Recorded context* (not a graph) lists what
-    the encounters of the motif's diagnoses hold, by stay and by kind (diagnoses, procedures, medications, HDS findings,
-    measurements), each with its attribution: supported (a knowledge-supported member), compatible (a contextual relation
-    names it, not attributed), unresolved, or only recorded in the encounter (no relationship claimed). Supported
-    attribute counts and recorded event counts are shown separately.
-  - *Patient map* draws every disease group of the patient (anchor and related diseases, dependency arrows) with the
-    attributes they share (a number on a node says how many).
-  - Radial or layered layout; observations grouped or one by one; link names; record links; find in graph; click a
-    legend entry to hide a kind. Drag nodes, scroll to zoom, double-click a disease on the map to open it.
-  - Encoding: filled = recorded or derived for the patient (every node); red ring and strike-through = removed in the reduced view; dashed amber ring = pending review; solid
-    blue link = qualifying support; dashed amber link = support through a parent disease; dotted = knowledge-graph row.
-- **Inspector** (right): for a node, its source records, why it is in the motif (each relation with status, source and
-  evidence), measured values over time against the laboratory range, medication ingredients / products / events,
-  knowledge-graph rows with their sources, retention decision and what was taken over from removed members. For the
-  motif: what was removed and why, reference knowledge that is not in the graph, evidence that did not qualify.
-
-The address bar holds `#patient/motif/mode`, so a view can be bookmarked or shared.
-
-`motif-viewer.html` (a single file, no build) is an older, simpler viewer of the same files.
+- **Graph encoding**: red square = anchor disease; grey diamond = its diagnosis records (a number = recorded several times);
+  coloured circles = matched recorded attributes (blue medication, green measurement finding, purple symptom / finding, teal
+  procedure); grey circles = observation results; solid blue arrow = knowledge relationship tying a member to the disease, named
+  as the source names it; pink dashed arc = knowledge relationship between two members (connectivity, never membership);
+  orange dashed arrow and box = reference to another recorded disease. Drag nodes, scroll to zoom, click a legend entry to hide
+  a kind; *link names* labels every link, *record links* draws the patient's record edges.
+- **Inspector** (right): for the motif, the numbered *How this motif was built* steps, mapping and concept, referenced diseases and the knowledge
+  that did not support a match; for a node, its codes (record and HDS), derived statements, medication ingredients / products
+  / events, measured values and its relations; for an arrow, each native relation record.

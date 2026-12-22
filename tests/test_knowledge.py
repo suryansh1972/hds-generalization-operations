@@ -1,4 +1,4 @@
-"""OptimusKG adapter (semgen.knowledge): node facts, verbatim rows, validated HPO parents, snapshot, refusals."""
+"""OptimusKG adapter (semgen.knowledge.optimuskg): node facts, verbatim rows, validated HPO parents, snapshot, refusals."""
 import ast
 import hashlib
 import re
@@ -7,8 +7,8 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from semgen import knowledge
-from semgen.knowledge import FILES, KnowledgeUnavailable, OptimusKG, RelationAssertion
+from semgen.knowledge import optimuskg as knowledge
+from semgen.knowledge.optimuskg import FILES, KnowledgeUnavailable, OptimusKG, RelationAssertion
 from semgen.settings import Settings
 from tests.support.optimuskg import default_disease_phenotype, write_release
 
@@ -157,7 +157,7 @@ def test_adapter_reads_only_the_model_and_annotation_rule():
     mods = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
     mods |= {f"semgen.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "semgen"
              for a in n.names}
-    assert {m for m in mods if m.startswith("semgen")} <= {"semgen.model", "semgen.annotation"}
+    assert {m for m in mods if m.startswith("semgen")} <= {"semgen.model", "semgen.knowledge.annotation"}
 
 
 REAL = Settings.from_env().optimuskg_dir

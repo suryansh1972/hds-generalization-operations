@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+- **One edge per vertex pair; knowledge statements between members.** A motif keeps one edge per vertex pair: every knowledge
+  statement on a pair is one record of that edge (`relation_type`, `subject` -> `object`, source, evidence), so two sources or
+  predicates no longer make parallel edges. MED-RT inverse rows of one statement are marked `reciprocal_of` (also on relation
+  records). After membership is fixed, direct statements between two attribute members are projected onto edges, read by
+  endpoints from OptimusKG (`OptimusKG.edges_between`), SNOMED CT and MED-RT with their native predicates; membership, anchors,
+  motif ids and relation records are unchanged. Demo cohort: anchor knowledge edges 600 -> 559 (626 statements kept), 417 new
+  edges between members in 112 motifs (326 DrugBank interaction, 96 SNOMED CT is modification of, 2 MED-RT), no new vertex.
+- **Projection includes the anchor.** `member_relations` now reads every clinical member pair, the disease anchor (by its
+  verified identities) included. A statement that established membership is in its attribute's `supporting`; any other
+  record is projected knowledge about the concepts. A statement identification already evaluated for a pair is never
+  projected again: it stays the membership record when matched, or in `relations` with the policy's reason when not (so a
+  rejected indication, off-label use or non-applicable phenotype row never reappears on the drug-disease edge). OptimusKG
+  member statements are named by the row's native `relation` (`SYNERGISTIC_INTERACTION`, as membership records name
+  `INDICATION`), no longer `<label>_<relation>`. Demo cohort: motif ids, members, `supporting`, relation records and every
+  membership record unchanged; 47 SNOMED CT `is_a` statements added to existing anchor edges (disease is a lab finding), no
+  new edge or vertex.
+- **Phenotype applicability (`motif-policy-8`).** Only `applicable` DIS-PHE rows (a disease record the row cites is a
+  cross-reference of the KG disease itself) can establish phenotype membership. `source_mapped` rows (literature only: the
+  curation unit cannot be verified) are kept as an annotation outcome and reported as unsupported
+  (`row applicability source_mapped`), no longer matched. Configuration change only (`phenotype_relation.qualifying_applicability`);
+  `semgen.annotation` is unchanged. Demo cohort: 3 phenotype relations no longer matched, 2 motif members removed, motif
+  count unchanged (`semgen_final_methodology_validation.md`).
+- **Disease-centred motif construction (four stages).** The pipeline is patient graph preparation, concept resolution, motif
+  identification by eligible-relationship matching, and motif construction (policy `motif-policy-7`, motif definition
+  `patient-disease-centred-1`). One motif per anchor disease with at least one matched attribute; an unmatched anchor is
+  reported with its coverage reason. Each relation record is `matched` (true/false) with its native predicate, direction,
+  source, knowledge ids, mapping evidence and, if unsupported, a reason. Relationship families: disease-phenotype
+  (`PHENOTYPE_PRESENT`, aspect P, exact or HPO descendant), disease-medication (OptimusKG `INDICATION`, MED-RT
+  `may_treat` / `may_prevent` and inverses; trial phase alone is not enough; contraindication, conflict and combination
+  checks kept), disease-measurement (`Interprets` + `Has interpretation` in one group; a same-concept reading),
+  disease-procedure (`Has focus`), and disease-disease references (`is a`, `due to`, `associated with`, `DIS-DIS PARENT`; never
+  merged, never members). Only `exact` and `equivalent` disease mappings are identities; a broader KG node is not.
+  **Removed:** qualification status, disease grouping, enrichment, drug-drug interactions, recorded encounter context,
+  context-only patterns, attribute retention and the reduced projection, broader-parent support, established-use and
+  off-label admission, drug-phenotype membership, site/morphology, finding-condition, causative-agent and hierarchy
+  attributes, `--retention-reviews`, the experimental grouping assessment. Normative bucketing is unchanged. The explorer
+  UI shows the new shape (matched relationships with native evidence, anchors without a motif, disease references).
+  Reports: `semgen_methodology.md`, `semgen_implementation_changes.md`, `semgen_validation_report.md`.
+
+- **Normative bucketing is numerical abstraction only** (below / within / above the applicable reference interval,
+  original observation preserved). Its behaviour is unchanged. The validation of the data provider's findings against the
+  bucket (`reconcile_findings`) moved from `semgen.ingestion.derived` to `semgen.terminology.finding_check`, so
+  `bucketing` and `ingestion` no longer depend on terminology types. Descriptions that suggested bucketing produces
+  phenotypes were corrected, including two text fields of `semgen annotate` (`source_detail`, `added_by_stage` of a
+  measurement phenotype: now "3 terminology (provider reading, bucket checked)"). A 100-patient run is byte-identical.
+
+- **Repository cleanup (no change to any output).** Modules are grouped by pipeline stage: `ingestion`, `bucketing`,
+  `terminology`, `knowledge`, `identification`, `construction`, `reporting` (`retention` stays a module). Import paths
+  changed (for example `semgen.fhir` -> `semgen.ingestion.fhir`, `semgen.grouping` -> `semgen.identification.grouping`);
+  `semgen.pipeline`, `semgen.motifs`, `semgen.cli`, `semgen.api`, `semgen.settings`, `semgen.model` are unchanged. The
+  experimental grouping assessment moved from `grouping` to `semgen.experimental.grouping_assessment`. Parsed SNOMED CT
+  caches written by earlier versions are rebuilt once. A 100-patient run is byte-identical to the one before the change.
+- **Logging.** `semgen -v` logs one line per stage (counts and runtime), `-vv` the per-patient trace, `--trace-patient ID`
+  limits it (`semgen.reporting.trace`; `docs/debugging.md`). Default output is unchanged.
+- `SEMGEN_OPTIMUSKG_DIR` is the only location the experiments read; no machine path remains in the source.
+
 - `semgen annotate RUN --out DIR` (`semgen.annotate`): annotated export of a construct run. Every motif item is marked
   with its source (patient record, derived reading, OptimusKG / UMLS identity, OptimusKG enrichment), whether it is an
   addition to the record and which stage added it, why it is in the motif (each link with its source), and its retain

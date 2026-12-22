@@ -1,7 +1,7 @@
 """Frozen value types shared by the pipeline: the frozen base model and what normative bucketing reads.
 
-``Node`` here is one measurement as the bucketing algorithm (``semgen.refrange``) reads it: its value, the exact test
-identity and the reference range reported with it. It is not a motif node (motifs are ``semgen.construction``).
+``Node`` here is one measurement as the bucketing algorithm (``semgen.bucketing.refrange``) reads it: its value, the exact test
+identity and the reference range reported with it. It is not a motif node (motifs are ``semgen.construction.construct``).
 """
 from __future__ import annotations
 

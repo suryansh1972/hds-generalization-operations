@@ -58,6 +58,18 @@ data/motifs/*
 tests/fixtures/golden/real_*/
 tests/fixtures/golden/head/real_*/
 
-# --- design documents (kept locally, not published) -----------------------------------------------------------
+# --- design documents (history is kept locally, not published; the current docs are tracked) ---------------------
 docs/*
 !docs/motif-pipeline.md
+!docs/architecture.md
+!docs/debugging.md
+
+# --- scratch, logs, build and tool output -----------------------------------------------------------------------
+*.log
+*.tmp
+.vite/
+*.tsbuildinfo
+node_modules/
+# experiment outputs are written under runs/; an experiment directory holds code and its README only
+experiments/**/out/
+experiments/**/*.jsonl

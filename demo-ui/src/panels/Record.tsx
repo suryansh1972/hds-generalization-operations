@@ -26,16 +26,14 @@ function Codes({ codes }: { codes: RecordCode[] }) {
 }
 
 /** what the pipeline made of one recorded diagnosis */
-export interface DiagnosisUse { status: "qualified" | "contextual_only" | "isolated"; motifIds: string[] }
+export interface DiagnosisUse { status: "matched" | "unmatched"; reason: string; motifIds: string[] }
 
 function Badge({ use, onOpen }: { use?: DiagnosisUse; onOpen: (id: string) => void }) {
   if (!use) return null;
   if (use.motifIds.length) {
     return <button className="link" onClick={() => onOpen(use.motifIds[0])} title="open the motif this diagnosis belongs to">in motif →</button>;
   }
-  return <Chip tone={use.status === "contextual_only" ? "warn" : "neutral"}
-               title={use.status === "contextual_only" ? "linked to other records only through external knowledge" : "no typed relation to anything recorded"}>
-    {words(use.status)}</Chip>;
+  return <Chip tone="neutral" title={use.reason}>no motif</Chip>;
 }
 
 function Events({ rows, stayOrder, uses, onOpen, limit = 80 }: {
@@ -115,10 +113,10 @@ export function RecordPanel({ record, candidates, motifs, onOpenMotif }: {
 
   const uses = useMemo(() => {
     const m = new Map<string, DiagnosisUse>();
-    for (const c of candidates) for (const id of c.diagnosis_fact_ids) m.set(id, { status: c.status, motifIds: [] });
-    for (const mo of motifs) for (const d of mo.diseases ?? []) for (const id of d.diagnosis_fact_ids) {
-      const u = m.get(id) ?? { status: "qualified" as const, motifIds: [] };
-      u.motifIds.push(mo.motif_id); u.status = "qualified"; m.set(id, u);
+    for (const c of candidates) for (const id of c.diagnosis_fact_ids) m.set(id, { status: c.status, reason: c.coverage_reason, motifIds: [] });
+    for (const mo of motifs) for (const id of mo.diagnosis_fact_ids ?? []) {
+      const u = m.get(id) ?? { status: "matched" as const, reason: "", motifIds: [] };
+      u.motifIds.push(mo.motif_id); u.status = "matched"; m.set(id, u);
     }
     return m;
   }, [candidates, motifs]);
