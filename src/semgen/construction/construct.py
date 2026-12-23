@@ -1,25 +1,29 @@
 """Stage 4, motif construction: one connected subgraph per matched anchor (``semgen.identification.identify``): the
 patient, the anchor disease with its diagnosis facts, and every recorded attribute that a **matched** knowledge
-relationship relates to it. The patient record determines the nodes; knowledge only determines which edges between them
-are eligible. No concept the patient has no record of is ever a member, and nothing is added for context.
+relationship relates to it. Knowledge decides **membership** only: the matched statements stay the attribute's
+``supporting`` (and in ``relations``), never an edge. The patient's record decides the **edges**. No concept the patient
+has no record of is ever a member, and nothing is added for context.
 
 Provenance is per member:
 
 - ``asserted``: what the record states (the patient, Conditions, Observations with their values, medication and
   procedure occurrences);
 - ``derived``: deterministic transformations of the record (a normative bucket, an HDS phenotype reading);
-- ``context``: terminology and knowledge about recorded concepts (the disease concept and every relation edge). The
-  HPO path through which a recorded phenotype reaches a disease annotation is provenance of its relation record
-  (``match``), never a node.
+- ``context``: terminology about recorded concepts (the disease concept). The HPO path through which a recorded
+  phenotype reaches a disease annotation is provenance of its relation record (``match``), never a node.
 
-One edge per vertex pair. A knowledge edge holds every statement on the pair (``MotifEdge.records``), each keeping the
-source's native predicate and direction, its source and knowledge ids, the mapping evidence and the recorded occurrences;
-it never becomes a patient assertion. Once membership is fixed, direct statements between any two clinical members, the anchor
-included (``semgen.identification.relations.member_relations``), are added the same way: edges only, never a vertex. A
-statement that established membership is listed in its attribute's ``supporting``; any other record on an edge is
-projected knowledge about the two concepts (not evidence of treatment, causality or a recorded event). A statement
-identification already evaluated for a pair is never projected again: it stays the membership record when matched, and
-in ``relations`` with the policy's reason when not. A medication attribute is
+Edges, one per vertex pair:
+
+- **recorded** (``prov="asserted"``): the patient's edges (``has_diagnosis``, ``has_observation``,
+  ``has_medication_record`` ...) and ``fhir_reference`` between two members. Each record is one FHIR reference path of
+  the original resources the members hold (``Fact.references``), with its native direction (``subject`` ->
+  ``object``) and every ``[source resource, target resource]`` assertion. A reference to a resource no member holds
+  (an Encounter, a Specimen, a resource outside the motif) is no edge and no shortcut; a reference between two resources
+  of one member is that member's ``internal_references``, never a self-loop.
+- **structural** (``derived`` / ``context``): SemGen's own representations, ``resolves_to`` (concept resolution),
+  ``bucketed_as`` (normative bucketing) and ``interpreted_as`` (finding interpretation). Never a recorded relationship.
+
+A medication attribute is
 one member per canonical ingredient set (``components``) with every product representation (``products``) and event
 (``values``). Disease-disease relations are not members: they are lightweight references to the patient's other recorded
 diseases (``PatientMotif.disease_links``), with no merging, attribute transfer or ordering.
@@ -35,21 +39,14 @@ from typing import Literal
 from semgen.construction.provenance import annotate
 from semgen.identification.identify import IdentificationResult
 from semgen.identification.motif_id import MOTIF_DEFINITION_VERSION, _h, motif_id_of
-from semgen.identification.relations import (
-    Anchor,
-    MemberConcepts,
-    RelationRecord,
-    Sources,
-    anchor_label,
-    member_relations,
-)
+from semgen.identification.relations import Anchor, RelationRecord, anchor_label
 from semgen.ingestion.fhir import Fact
 from semgen.model import _Frozen
-from semgen.terminology.reconciliation import SNOMED, Terminology
+from semgen.terminology.reconciliation import Terminology
 
 __all__ = ["MOTIF_DEFINITION_VERSION", "motif_id_of"]
 Prov = Literal["asserted", "derived", "context"]
-KNOWLEDGE = "knowledge_relation"   # ``MotifEdge.rel`` of the one edge holding every knowledge statement on a pair
+FHIR_REFERENCE = "fhir_reference"   # ``MotifEdge.rel`` of the one edge holding every FHIR reference between two members
 
 
 class ConstructionError(Exception):
@@ -75,24 +72,25 @@ class MotifMember(_Frozen):
     source_stay_ids: tuple[str | None, ...] = ()
     source_encounter_ids: tuple[str | None, ...] = ()
     mapping_status: str | None = None
-    supporting: tuple[str, ...] = ()          # the matched relation ids behind an attribute
+    supporting: tuple[str, ...] = ()          # the matched relation ids behind an attribute (why it is a member)
+    internal_references: tuple[dict, ...] = ()   # FHIR references between resources this member itself holds
     relation_types: tuple[str, ...] = ()
     temporal: dict[str, int] = {}
     values: tuple[dict, ...] = ()             # occurrences (value, unit, range, bucket / dose, route, stay, time)
 
 
 class MotifEdge(_Frozen):
-    """One edge per vertex pair. A record edge (``has_diagnosis``, ``bucketed_as`` ...) is its own relation. A
-    knowledge edge (``rel == KNOWLEDGE``) holds every knowledge statement between its two vertices in ``records``, each
-    with its native predicate (``relation_type``), ``subject`` -> ``object`` direction, source, knowledge ids, evidence
-    and the recorded occurrences it concerns; ``source`` / ``target`` then only name the pair."""
+    """One edge per vertex pair. ``records`` of a recorded edge (``prov="asserted"``) are its FHIR references, one per
+    path and direction: ``{"source": "FHIR", "path", "subject", "object", "assertions": [[source, target], ...]}``;
+    ``relation_types`` are their paths. A ``fhir_reference`` edge's ``source`` / ``target`` only name the pair.
+    Structural edges (``derived`` / ``context``) have no records."""
 
     source: str
     target: str
     rel: str
     prov: Prov
     relation_ids: tuple[str, ...] = ()
-    relation_types: tuple[str, ...] = ()      # the distinct native predicates of a knowledge edge's records
+    relation_types: tuple[str, ...] = ()      # the distinct FHIR paths of a recorded edge's records
     records: tuple[dict, ...] = ()
 
 
@@ -156,14 +154,9 @@ def build_motif(anchor: Anchor, anchors: dict[str, Anchor], rels: list[RelationR
         m = members.setdefault(key, {"member_id": _h(mid, key), **kw})
         return m["member_id"]
 
-    def edge(s: str, t: str, rel: str, prov: Prov, record: dict | None = None) -> None:
-        """A record edge is keyed by its relation; a knowledge statement joins the pair's one knowledge edge."""
-        key = (KNOWLEDGE, *sorted((s, t))) if record is not None else (s, t, rel)
-        e = edges.setdefault(key, {"source": s, "target": t, "rel": KNOWLEDGE if record is not None else rel,
-                                   "prov": prov, "relation_ids": set(), "records": []})
-        if record is not None and record["relation_id"] not in e["relation_ids"]:
-            e["relation_ids"].add(record["relation_id"])
-            e["records"].append(record)
+    def edge(s: str, t: str, rel: str, prov: Prov) -> None:
+        edges.setdefault((s, t, rel), {"source": s, "target": t, "rel": rel, "prov": prov, "relation_ids": (),
+                                       "records": []})
 
     p = member("patient", role="patient", kind="Patient", prov="asserted", concept=anchor.patient_id,
                label=anchor.patient_id)
@@ -247,47 +240,15 @@ def build_motif(anchor: Anchor, anchors: dict[str, Anchor], rels: list[RelationR
         common = {"attribute_id": _h(mid, kind, key), "supporting": tuple(sorted({r.relation_id for r in rs})),
                   "relation_types": tuple(sorted({r.relation_type for r in rs})),
                   "temporal": dict(sorted(temporal.items()))}
-        a = add_attribute(kind, key, sorted({fid for r in rs for fid in r.attribute_fact_ids}), rs, common)
-        for r in rs:   # every statement keeps the source's native predicate and direction
-            subject, obj = (d, a) if r.direction.startswith("disease") else (a, d)
-            edge(d, a, KNOWLEDGE, "context", {
-                "relation_id": r.relation_id, "relation_type": r.relation_type, "direction": r.direction,
-                "subject": subject, "object": obj, "match": r.match, "source": r.source,
-                "source_ids": list(r.source_ids), "ingredient": r.ingredient, "mapping_evidence": list(r.mapping_evidence),
-                "evidence": list(r.evidence), "frequency": list(r.frequency),
-                "occurrence_fact_ids": list(r.attribute_fact_ids), "reciprocal_of": r.reciprocal_of})
+        add_attribute(kind, key, sorted({fid for r in rs for fid in r.attribute_fact_ids}), rs, common)
     annotate(members.values(), {anchor.key: anchor.facts}, ident, terms)
-    # every clinical vertex once membership is fixed: the anchor (its verified identities) and each attribute
-    clinical = {m["member_id"]: m for m in members.values() if m["role"] in ("disease_concept", "attribute")}
-    concepts = {i: _anchor_concepts(anchor) if m["role"] == "disease_concept" else _concepts(m, terms)
-                for i, m in clinical.items()}
-    src = Sources(terms.policy, terms.kg, terms.umls, terms.h, terms.cm)
-    # a statement identification already evaluated for a pair is the same assertion when found again: it stays once,
-    # as the membership record when matched, or in ``relations`` with the policy's reason when not
-    stated = {(r["source"], r["relation_type"], r["subject"], r["object"]): r["relation_id"]
-              for e in edges.values() for r in e["records"]}
-    for r in rels:
-        a = members.get(f"attr|{r.attribute_kind}|{r.attribute_key}")
-        if not r.matched and a is not None:
-            ends = (d, a["member_id"]) if r.direction.startswith("disease") else (a["member_id"], d)
-            stated.setdefault((r.source, r.relation_type, *ends), r.relation_id)
-    projected = member_relations(concepts, src)
-    restated = {r["relation_id"]: stated[k] for r in projected
-                if (k := (r["source"], r["relation_type"], r["subject"], r["object"])) in stated}
-    for r in projected:
-        if r["relation_id"] in restated:
-            continue
-        s, o = clinical[r["subject"]], clinical[r["object"]]   # edges between members only: no vertex is added
-        edge(*sorted((s["member_id"], o["member_id"])), KNOWLEDGE, "context", {
-            **r, "direction": f"{s['kind']}->{o['kind']}",
-            "reciprocal_of": restated.get(r["reciprocal_of"], r["reciprocal_of"]),
-            "occurrence_fact_ids": sorted({*s.get("source_fact_ids", ()), *o.get("source_fact_ids", ())})})
+    _recorded_references(members, edges, facts, ident.record.patient_ref)
     built = [MotifMember.model_validate({k: (tuple(v) if isinstance(v, set) else v) for k, v in m.items()})
              for m in members.values()]
     built.sort(key=lambda m: (m.role, m.member_id))
     out_edges = sorted((MotifEdge.model_validate({**e, "relation_ids": tuple(sorted(e["relation_ids"])),
-                                                  "relation_types": tuple(sorted({r["relation_type"] for r in e["records"]})),
-                                                  "records": tuple(sorted(e["records"], key=lambda r: r["relation_id"]))})
+                                                  "relation_types": tuple(sorted({r["path"] for r in e["records"]})),
+                                                  "records": tuple(e["records"])})
                         for e in edges.values()), key=lambda e: (e.source, e.target, e.rel))
     _check_connected(p, built, out_edges, mid)
     _check_matched_endpoints(rels, built, mid)
@@ -301,31 +262,43 @@ def build_motif(anchor: Anchor, anchors: dict[str, Anchor], rels: list[RelationR
         members=tuple(built), edges=tuple(out_edges))
 
 
-def _anchor_concepts(anchor: Anchor) -> MemberConcepts:
-    """The anchor's verified identities, as concept resolution fixed them: its KG node, record SNOMED CT codes and
-    UMLS concepts."""
-    return MemberConcepts(frozenset({anchor.kg_id} - {None}), frozenset(anchor.snomed), frozenset(anchor.cuis))
+def _recorded_references(members: dict[str, dict], edges: dict[tuple[str, str, str], dict], facts: dict[str, Fact],
+                         patient_ref: str | None) -> None:
+    """The FHIR references between the original resources the members hold (``Fact.references``), as recorded.
 
-
-def _concepts(m: dict, terms: Terminology) -> MemberConcepts:
-    """The verified concepts of an attribute member, from what the member already holds: a medication's ingredients
-    (their SNOMED CT codes, and the KG drug node when accepted); otherwise its concept when it is a KG node, and its
-    SNOMED CT codings eligible for reasoning (``codings``). Each SNOMED CT code adds its one UMLS concept, each KG node
-    its own concepts."""
-    if m["kind"] == "medication":
-        comps = m.get("components") or ()
-        kg = {c["kg_drug"] for c in comps if c.get("accepted") and c.get("kg_drug")}
-        snomed = {c["code"] for c in comps if c.get("code")}
-    else:
-        kg = {m["concept"]} if terms.kg is not None and m.get("concept") and terms.kg.node(m["concept"]) else set()
-        snomed = {c["code"] for c in m.get("codings") or () if c["system"] == SNOMED
-                  and c["eligibility"] in ("record", "reasoning")}
-    cuis: set[str] = set()
-    if terms.umls is not None:
-        cuis = {next(iter(x)) for c in snomed if len(x := terms.umls.cuis("SNOMEDCT_US", c)) == 1}
-    if terms.kg is not None:
-        cuis |= {c for k in kg if (n := terms.kg.node(k)) for c in n.umls_cuis}
-    return MemberConcepts(frozenset(kg), frozenset(snomed), frozenset(cuis))
+    A resource belongs to the recorded members holding it (``prov="asserted"``, by ``source_fact_ids``; the patient by
+    the bundle's Patient). A reference between two members joins their one edge: the patient's existing edge, else the
+    pair's ``fhir_reference`` edge. A reference within one member is its ``internal_references``. A reference to a
+    resource no member holds is left out: nothing is added, traversed or inferred."""
+    holders: dict[str, list[str]] = defaultdict(list)
+    for key, m in members.items():
+        if m["prov"] == "asserted" and m["role"] != "patient":
+            for fid in m.get("source_fact_ids") or ():
+                holders[fid].append(key)
+    if patient_ref is not None:
+        holders[patient_ref].append("patient")
+    found: dict[tuple[str, str, str], list[list[str]]] = defaultdict(list)    # (path, subject, object) -> assertions
+    for fid in sorted(holders):
+        for path, target in facts[fid].references if fid in facts else ():
+            for s in holders[fid]:
+                for o in holders.get(target, ()):
+                    if [fid, target] not in found[(path, s, o)]:
+                        found[(path, s, o)].append([fid, target])
+    by_pair = {frozenset((e["source"], e["target"])): e for e in edges.values() if e["prov"] == "asserted"}
+    internal: dict[str, list[dict]] = defaultdict(list)
+    for (path, s, o), assertions in sorted(found.items()):
+        if s == o:
+            internal[s].append({"source": "FHIR", "path": path, "assertions": assertions})
+            continue
+        sid, oid = members[s]["member_id"], members[o]["member_id"]
+        e = by_pair.get(frozenset((sid, oid)))
+        if e is None:
+            a, b = sorted((sid, oid))
+            e = by_pair[frozenset((sid, oid))] = edges.setdefault((a, b, FHIR_REFERENCE), {
+                "source": a, "target": b, "rel": FHIR_REFERENCE, "prov": "asserted", "relation_ids": (), "records": []})
+        e["records"].append({"source": "FHIR", "path": path, "subject": sid, "object": oid, "assertions": assertions})
+    for key, refs in internal.items():
+        members[key]["internal_references"] = tuple(refs)
 
 
 def _disease_links(anchor: Anchor, anchors: dict[str, Anchor], rels: list[RelationRecord],

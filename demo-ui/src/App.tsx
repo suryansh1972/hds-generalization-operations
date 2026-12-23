@@ -128,8 +128,7 @@ export default function App() {
   const [modeState, setMode] = useState<Mode>(() => readHash().mode);
   const [layout, setLayout] = useState<Layout>("layered");
   const [results, setResults] = useState<"grouped" | "all" | "hidden">("grouped");
-  const [patientLinks, setPatientLinks] = useState(false);
-  const [memberLinks, setMemberLinks] = useState(true);
+  const [patientLinks, setPatientLinks] = useState(true);    // the patient's recorded references: the motif's own edges
   const [edgeLabels, setEdgeLabels] = useState(false);
   const [hidden, setHidden] = useState<Set<Group>>(new Set());
   const [node, setNode] = useState<GNode | null>(null);
@@ -175,8 +174,8 @@ export default function App() {
       const ids = new Set(nodes.map((n) => n.id));
       return { nodes, edges: g.edges.filter((e) => ids.has(e.source) && ids.has(e.target)) };
     }
-    return motif ? motifGraph(motif, { results, patientLinks, hidden, memberLinks }) : null;
-  }, [run, patient, mode, motif, results, patientLinks, hidden, motifs, memberLinks]);
+    return motif ? motifGraph(motif, { results, patientLinks, hidden }) : null;
+  }, [run, patient, mode, motif, results, patientLinks, hidden, motifs]);
 
   useEffect(() => {      // keep the chosen patient and motif in view in their lists
     document.querySelector("nav button.on, .motifs button.on")?.scrollIntoView?.({ block: "nearest" });
@@ -275,7 +274,6 @@ export default function App() {
                     </select></label>
                   )}
                   {graph && <label><input type="checkbox" checked={edgeLabels} onChange={(e) => setEdgeLabels(e.target.checked)} /> link names</label>}
-                  {mode === "motif" && graph && <label title="inferred knowledge statements: between two members, and about a member and the disease beyond what decided membership"><input type="checkbox" checked={memberLinks} onChange={(e) => setMemberLinks(e.target.checked)} /> inferred links</label>}
                   {mode === "motif" && graph && <label><input type="checkbox" checked={patientLinks} onChange={(e) => setPatientLinks(e.target.checked)} /> record links</label>}
                   {graph && <input type="search" placeholder="Find in graph" value={find} onChange={(e) => setFind(e.target.value)} aria-label="find in graph" />}
                 </div>
@@ -296,9 +294,10 @@ export default function App() {
                     </button>
                   ))}
                   <span className="grow" />
-                  <span><i className="line support" />ties a member to the disease</span>
-                  {mode === "motif" && <span><i className="line between" />inferred: relates two members</span>}
-                  {mode === "motif" && <span><i className="line also" />inferred: also known with the disease (not membership)</span>}
+                  {mode === "motif" && <span><i className="line record" />recorded FHIR reference to the patient</span>}
+                  {mode === "motif" && <span><i className="line between" />recorded FHIR reference between two members</span>}
+                  {mode === "motif" && <span><i className="line derived" />SemGen structural link (not recorded)</span>}
+                  {mode === "map" && <span><i className="line member" />in the disease's motif (why: in the panel)</span>}
                   <span><i className="line link" />reference to another recorded disease (never merged)</span>
                 </div>}
               </main>

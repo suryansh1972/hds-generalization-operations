@@ -9,7 +9,7 @@ export function featuredMotifs(run: Run, n = 8): Motif[] {
     const attrs = m.members.filter((x) => x.role === "attribute");
     const kinds = new Set(attrs.map((a) => a.kind)).size;
     const ids = new Set(attrs.map((a) => a.member_id));
-    const between = m.edges.filter((e) => ids.has(e.source) && ids.has(e.target) && (e.records?.length ?? 0) > 0).length;
+    const between = m.edges.filter((e) => e.rel === "fhir_reference" && ids.has(e.source) && ids.has(e.target)).length;
     return attrs.length > 10 ? -1 : kinds * 10 + Math.min(attrs.length, 6) + ((m.disease_links?.length ?? 0) > 0 ? 1 : 0) + Math.min(between, 4) * 2;
   };
   const ranked = all.map((m) => ({ m, s: score(m) })).filter((x) => x.s > 0)
@@ -65,14 +65,14 @@ export function Overview({ run, onOpen, onOpenMotif }: {
   return (
     <div className="overview">
       <h2>Run overview</h2>
-      <p className="note">Research candidates built from the patient's recorded concepts; knowledge only relates them. Not clinically validated.</p>
+      <p className="note">Research candidates built from the patient's recorded concepts; knowledge decides which belong together; the lines are what the record itself links. Not clinically validated.</p>
       <div className="hero">
         <h4>One motif = one recorded disease + the patient's own records that knowledge ties to it</h4>
         <ol>
           <li>Pick a motif below (or a patient on the left).</li>
-          <li>The graph reads left to right: patient → diagnosis records → disease → matched drugs, lab findings, symptoms, procedures → the measured values.</li>
-          <li>Each blue arrow is one knowledge relationship, named as its source states it (e.g. <i>indication</i>, <i>may be treated by</i>, <i>interprets</i>). Click it for the evidence.</li>
-          <li>Pink dashed arcs relate two of the patient's records to each other (e.g. two drugs that interact, a drug that may treat a finding). They connect members; they never add one.</li>
+          <li>The graph shows the patient's records in the motif: diagnosis records and their disease, matched drugs, lab findings, symptoms, procedures and the measured values.</li>
+          <li>Every line is a reference the patient's own FHIR record states (each record refers to the patient; pink lines: one record refers to another, e.g. an administration to its order), or a dotted SemGen link (concept, bucket, interpretation). Click a line for its FHIR path.</li>
+          <li>Why a record belongs to the disease is general knowledge (e.g. <i>indication</i>, <i>may treat</i>, <i>interprets</i>): explained in the panel, never drawn as a line.</li>
           <li>Open <b>How this motif was built</b> on the right: the steps from recorded diagnosis to every member, in plain sentences, with what the motif does not claim.</li>
           <li>Orange dashed boxes are other recorded diseases the anchor is related to: references, never merged.</li>
           <li>Lab values are marked low / normal / high against the lab's own range. A lab finding (e.g. <i>platelet count below reference range</i>) appears only when the data provider interpreted the result and that interpretation agrees with the mark. SemGen never turns a value into a finding or a diagnosis.</li>

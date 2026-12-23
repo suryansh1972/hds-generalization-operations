@@ -5,6 +5,11 @@ recorded (record layer only, with the record's own codes). Nothing here is deriv
 measurements and medication events of the same item are grouped (count, first / last time, range) so a patient with
 thousands of chart events stays readable; diagnoses and procedures are listed one by one. HDS-added readings
 (``hds_derived`` findings) are not part of the original record and are only counted.
+
+``references`` states the FHIR references of the record as written (``Fact.references``, ``Encounter.partOf``): how many
+of each element path and target type, the references from one clinical record to another grouped by the two records'
+labels, and the references whose target is not in the bundle. Nothing is inferred: a shared encounter or time is not a
+reference.
 """
 from __future__ import annotations
 
@@ -91,6 +96,26 @@ def _grouped(facts: list[Fact], numeric: bool) -> list[dict]:
     return rows
 
 
+def _references(record: Record, own: list[Fact]) -> dict:
+    """The record's FHIR references, as stated: per element path, between two clinical records, and unresolved."""
+    by_id = {f.fact_id: f for f in own}
+    by_path: Counter[tuple[str, str]] = Counter((p, t.split("/", 1)[0]) for f in own for p, t in f.references)
+    parts = sum(1 for e in record.encounters.values() if e.parent is not None)
+    if parts:
+        by_path[("Encounter.partOf", "Encounter")] += parts
+    between: Counter[tuple[str, str, str, str, str]] = Counter()
+    for f in own:
+        for p, t in f.references:
+            if (g := by_id.get(t)) is not None:
+                between[(p, f.resource_type, _label(f), g.resource_type, _label(g))] += 1
+    return {
+        "by_path": [{"path": p, "target_type": t, "count": n}
+                    for (p, t), n in sorted(by_path.items(), key=lambda x: (-x[1], x[0]))],
+        "between_records": [{"path": p, "source_type": st, "source": sl, "target_type": tt, "target": tl, "count": n}
+                            for (p, st, sl, tt, tl), n in sorted(between.items(), key=lambda x: (-x[1], x[0]))],
+        "unresolved": [{"resource": r, "field": f, "detail": d} for r, f, d in record.unresolved]}
+
+
 def record_summary(record: Record) -> dict:
     """One patient's original record as plain JSON-ready data."""
     own = [f for f in record.facts if f.layer == "record"]
@@ -133,4 +158,5 @@ def record_summary(record: Record) -> dict:
         "medications": _grouped(by_kind.get("medication", []), numeric=False),
         "observations": _grouped(by_kind.get("observation", []), numeric=True),
         "other": {k: len(v) for k, v in by_kind.items() if k not in ("condition", "procedure", "medication", "observation")},
+        "references": _references(record, own),
     }

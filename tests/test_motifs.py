@@ -109,7 +109,9 @@ def test_a_drug_phenotype_relation_never_admits_a_phenotype(run):
     assert m.disease_key == "KG:MONDO_T2DM"
     assert [x.kind for x in attrs_of(m)] == ["medication"]                       # HP_DRUGONLY is recorded, related to the drug
     assert not any(x.concept == "HP_DRUGONLY" for x in m.members)                # only through DRG-PHE: not a member
-    assert not any("DRG-PHE" in x for e in m.edges for r in e.records for x in r["source_ids"])
+    supporting = {i for x in m.members for i in x.supporting}
+    assert not any("DRG-PHE" in x for p in run.patients for r in p.relations if r.relation_id in supporting
+                   for x in r.source_ids)
 
 
 def test_measurement_phenotype_needs_an_abnormal_bucket(run):
@@ -197,50 +199,50 @@ def test_procedure_has_focus_only(run):
 
 
 # --- relationship provenance ---------------------------------------------------------------------------------------
-def test_edges_keep_native_predicate_direction_sources_and_occurrences(run):
+KNOWN_EDGES = {"has_diagnosis", "has_observation", "has_medication_record", "has_procedure", "has_condition",
+               "fhir_reference", "resolves_to", "bucketed_as", "interpreted_as"}
+
+
+def test_membership_evidence_keeps_native_predicate_direction_sources_and_occurrences_never_as_edges(run):
     m = motifs(run)["KG:MONDO_T2DM"]
-    knowledge = [e for e in m.edges if e.relation_ids]
-    assert knowledge and all(e.prov == "context" for e in knowledge)
     relations = {r.relation_id: r for p in run.patients for r in p.relations}
-    for e in knowledge:
-        assert e.rel == "knowledge_relation" and {x["relation_id"] for x in e.records} == set(e.relation_ids)
-        assert set(e.relation_types) == {x["relation_type"] for x in e.records}
-        for x in e.records:
-            assert x["source_ids"] and x["evidence"] and x["occurrence_fact_ids"]
-            if (r := relations.get(x["relation_id"])) is None:   # projected between two clinical members
-                roles = {members_role(m, x["subject"]), members_role(m, x["object"])}
-                assert roles <= {"attribute", "disease_concept"} and "attribute" in roles
-                assert all(x["relation_id"] not in a.supporting for a in attrs_of(m))
-                continue
-            assert x["relation_type"] == r.relation_type and x["direction"] == r.direction and x["source"] == r.source
-            assert x["occurrence_fact_ids"] == list(r.attribute_fact_ids)
-    ind = next(x for e in knowledge for x in e.records if x["relation_type"] == "INDICATION")
-    assert members_role(m, ind["subject"]) == "attribute" and members_role(m, ind["object"]) == "disease_concept"   # drug->disease
-    ddi = [x for e in knowledge for x in e.records if x["relation_type"] == "SYNERGISTIC_INTERACTION"]
-    assert [(x["subject_concept"], x["object_concept"]) for x in ddi] == [("CHEMBL_MET", "CHEMBL_A")]   # both recorded
-    assert not any("CHEMBL_Z" in (x.get("object_concept"), x.get("subject_concept")) for e in m.edges for x in e.records)
+    for a in attrs_of(m):
+        assert a.supporting and {relations[i].relation_type for i in a.supporting} == set(a.relation_types)
+        for i in a.supporting:
+            r = relations[i]
+            assert r.matched and r.source_ids and r.evidence and set(r.attribute_fact_ids) <= set(a.source_fact_ids)
+    met = _med(m, D.MET)
+    ind = next(relations[i] for i in met.supporting if relations[i].relation_type == "INDICATION")
+    assert ind.direction == "drug->disease"
+    assert not any(e.relation_ids for e in m.edges)                               # no knowledge statement is an edge
+    assert all(x["source"] == "FHIR" for e in m.edges for x in e.records)
 
 
-def test_one_edge_per_vertex_pair_holds_every_statement(run):
+def test_one_edge_per_vertex_pair_and_no_knowledge_edge(run):
     for p in run.patients:
         for m in p.motifs:
             pairs = [frozenset((e.source, e.target)) for e in m.edges]
             assert len(pairs) == len(set(pairs))                                   # never two edges on one pair
+            assert {e.rel for e in m.edges} <= KNOWN_EDGES
     m = motifs(run)["KG:MONDO_T2DM"]
-    met = next(x.member_id for x in attrs_of(m, "medication"))
-    e = next(e for e in m.edges if {e.source, e.target} == {met, next(x.member_id for x in m.members
-                                                                      if x.role == "disease_concept")})
-    assert {"INDICATION", "MEDRT_may_treat"} <= set(e.relation_types)            # two sources, one edge
-    assert {x["source"] for x in e.records} == {"OptimusKG", "UMLS MED-RT"}
-    assert all(x["subject"] == met for x in e.records)                           # each keeps drug->disease
+    met = _med(m, D.MET)
+    d = next(x.member_id for x in m.members if x.role == "disease_concept")
+    assert {"INDICATION", "MEDRT_may_treat"} <= set(met.relation_types)          # two sources: membership evidence
+    assert not any({e.source, e.target} == {met.member_id, d} for e in m.edges)  # ... never an edge
+    a = _med(m, D.DRUG_A)                                                       # MET - A interact (OptimusKG): no edge
+    assert not any({e.source, e.target} == {met.member_id, a.member_id} for e in m.edges)
 
 
-def test_asserted_derived_and_knowledge_edges_stay_distinct(run):
+def test_recorded_and_structural_edges_stay_distinct(run):
     m = motifs(run)["KG:MONDO_T2DM"]
     assert {e.prov for e in m.edges if e.rel in ("has_diagnosis", "has_medication_record")} == {"asserted"}
     assert {e.prov for e in m.edges if e.rel in ("bucketed_as", "interpreted_as")} == {"derived"}
-    assert all(e.prov == "context" and e.records for e in m.edges if e.rel == "knowledge_relation")
-    assert not any(e.records for e in m.edges if e.rel != "knowledge_relation")
+    assert {e.prov for e in m.edges if e.rel == "resolves_to"} == {"context"}
+    assert not any(e.records for e in m.edges if e.prov != "asserted")            # structural: never a FHIR reference
+    for e in m.edges:                                  # every patient edge states the subject reference it stands for
+        if e.rel.startswith("has_"):
+            assert e.records and all(x["path"].endswith(".subject") for x in e.records)
+            assert {x["object"] for x in e.records} == {e.source} and {x["subject"] for x in e.records} == {e.target}
 
 
 def _with_rows(world, tmp, rows):
@@ -255,62 +257,115 @@ def _with_rows(world, tmp, rows):
     return {**world, "kg": kg}
 
 
-def test_member_relations_add_edges_but_never_vertices(world, run, tmp_path):
+def _same_membership(run, run2):
+    for p1, p2 in zip(run.patients, run2.patients, strict=True):
+        assert [m.motif_id for m in p1.motifs] == [m.motif_id for m in p2.motifs]
+        for a, b in zip(p1.motifs, p2.motifs, strict=True):
+            strip = ("internal_references",)
+            assert [x.model_dump(exclude=set(strip)) for x in a.members] == \
+                   [x.model_dump(exclude=set(strip)) for x in b.members]
+        assert p1.relations == p2.relations and p1.candidates == p2.candidates
+
+
+def test_additional_external_knowledge_adds_no_edge(world, run, tmp_path):
     from tests.support.optimuskg import context_edge
     rows = [context_edge("CHEMBL_MET", "HP_HYPERGLY", "DRG-PHE", "ADVERSE_DRUG_REACTION", sources={"direct": ["X"]}),
-            context_edge("CHEMBL_MET", "HP_COURSE", "DRG-PHE", "ADVERSE_DRUG_REACTION"),   # HP_COURSE: not a member
-            context_edge("CHEMBL_Z", "HP_HYPERGLY", "DRG-PHE", "ADVERSE_DRUG_REACTION")]    # via unrecorded CHEMBL_Z: no edge
+            context_edge("CHEMBL_MET", "MONDO_T2DM", "DRG-DIS", "CONTRAINDICATION"),
+            context_edge("CHEMBL_A", "CHEMBL_MET", "DRG-DRG", "SYNERGISTIC_INTERACTION")]
     run2 = run_construct(sources(_with_rows(world, tmp_path, rows)))
     for p1, p2 in zip(run.patients, run2.patients, strict=True):
         assert [m.motif_id for m in p1.motifs] == [m.motif_id for m in p2.motifs]
         for a, b in zip(p1.motifs, p2.motifs, strict=True):
             assert [x.member_id for x in a.members] == [x.member_id for x in b.members]
-        assert [r.relation_id for r in p1.relations] == [r.relation_id for r in p2.relations]
-    m = motifs(run2)["KG:MONDO_T2DM"]
-    kind = {x.member_id: x.kind for x in m.members}
-    new = [e for e in m.edges if e.rel == "knowledge_relation" and {kind[e.source], kind[e.target]}
-           == {"medication", "measurement_phenotype"}]
-    assert len(new) == 1 and new[0].relation_types == ("ADVERSE_DRUG_REACTION",)
-    rec = new[0].records[0]
-    assert kind[rec["subject"]] == "medication" and rec["direction"] == "medication->measurement_phenotype"
-    assert rec["source"] == "OptimusKG" and rec["source_ids"] == ["optimuskg:DRG-PHE:CHEMBL_MET->HP_HYPERGLY:ADVERSE_DRUG_REACTION"]
-    assert len(m.edges) == len(motifs(run)["KG:MONDO_T2DM"].edges) + 1
+            assert a.edges == b.edges                                              # knowledge never draws an edge
 
 
-def test_anchor_attribute_pairs_get_projected_statements_apart_from_membership(world, run, tmp_path):
-    from tests.support.optimuskg import context_edge
-    rows = [context_edge("CHEMBL_MET", "MONDO_T2DM", "DRG-DIS", "CONTRAINDICATION"),   # not a membership statement
-            context_edge("CHEMBL_MET", "MONDO_T2DM", "DRG-DIS", "INDICATION")]         # restates the membership one
-    run2 = run_construct(sources(_with_rows(world, tmp_path, rows)))
-    for p1, p2 in zip(run.patients, run2.patients, strict=True):
-        assert [m.motif_id for m in p1.motifs] == [m.motif_id for m in p2.motifs]
-        for a, b in zip(p1.motifs, p2.motifs, strict=True):
-            assert [(x.member_id, x.supporting) for x in a.members] == [(x.member_id, x.supporting) for x in b.members]
-        assert [r.relation_id for r in p1.relations] == [r.relation_id for r in p2.relations]
-    m = motifs(run2)["KG:MONDO_T2DM"]
-    met = next(x for x in attrs_of(m, "medication"))
+# --- recorded FHIR references ------------------------------------------------------------------------------------------
+def _referenced_world(world, tmp):
+    """SYN-1 with FHIR references added to its medication administrations: m1 names its reason (Condition c1), an
+    unresolvable resource, an Annotation-like object and an HDS extension (neither a record Reference) and a contained
+    resource; m2 (metformin, as m1) is part of m1; m4 (drug A) is part of m1 and cites it as supporting information."""
+    pid, items = D.syn1()
+    extra = {
+        "m1": {"reasonReference": [{"reference": "Condition/c1", "display": "T2DM"}],
+               "supportingInformation": [{"reference": "Observation/NOPE"}],
+               "note": [{"text": "not a Reference", "reference": "Condition/c2"}],
+               "contained": [{"resourceType": "Medication", "id": "x", "subject": {"reference": "Condition/c2"}}],
+               "medicationReference": {"reference": "#x"},
+               "extension": [{"url": "urn:hds:fhir:test", "valueReference": {"reference": "Condition/c2"}}]},
+        "m2": {"partOf": [{"reference": "MedicationAdministration/m1"}]},
+        "m4": {"partOf": [{"reference": "MedicationAdministration/m1"}],
+               "supportingInformation": [{"reference": "urn:uuid:m1"}]}}     # by the bundle entry's fullUrl
+    out = []
+    for it in items:
+        if isinstance(it, tuple) and it[0].get("id") in extra:
+            it = ({**it[0], **extra[it[0]["id"]]}, *it[1:])
+        out.append(it)
+    return {**world, "coded": D.write_fhir(tmp / "fhir", patients=[[pid, out], D.syn2(), D.syn3(), D.syn4()])}
+
+
+@pytest.fixture(scope="module")
+def referenced(world, tmp_path_factory):
+    return run_construct(sources(_referenced_world(world, tmp_path_factory.mktemp("ref"))))
+
+
+def _edge(m, a, b):
+    return next((e for e in m.edges if {e.source, e.target} == {a, b}), None)
+
+
+def test_references_never_change_membership_bucketing_or_identity(run, referenced):
+    _same_membership(run, referenced)
+    for p1, p2 in zip(run.patients, referenced.patients, strict=True):
+        assert [x.values for m in p1.motifs for x in m.members] == [x.values for m in p2.motifs for x in m.members]
+
+
+def test_knowledge_supported_member_without_a_recorded_disease_reference_has_no_disease_edge(run):
+    m = motifs(run)["KG:MONDO_T2DM"]
+    met = _med(m, D.MET)
+    assert met.supporting                                                         # a member through knowledge only
+    clinical = {x.member_id for x in m.members if x.role in ("diagnosis", "disease_concept")}
+    assert not any({e.source, e.target} & clinical and met.member_id in (e.source, e.target) for e in m.edges)
+
+
+def test_an_explicit_reason_reference_is_a_recorded_edge_to_the_diagnosis(referenced):
+    m = motifs(referenced)["KG:MONDO_T2DM"]
+    met = _med(m, D.MET)
+    dx = next(x.member_id for x in m.members if x.role == "diagnosis" and x.source_fact_ids == ("Condition/c1",))
+    e = _edge(m, met.member_id, dx)
+    assert e.rel == "fhir_reference" and e.prov == "asserted" and e.relation_types == ("MedicationAdministration.reasonReference",)
+    assert e.records == ({"source": "FHIR", "path": "MedicationAdministration.reasonReference", "subject": met.member_id,
+                          "object": dx, "assertions": [["MedicationAdministration/m1", "Condition/c1"]]},)
     d = next(x.member_id for x in m.members if x.role == "disease_concept")
-    e = next(e for e in m.edges if {e.source, e.target} == {met.member_id, d})
-    assert [x["relation_type"] for x in e.records].count("INDICATION") == 1       # kept once, as the membership record
-    ci = next(x for x in e.records if x["relation_type"] == "CONTRAINDICATION")
-    assert ci["relation_id"] not in met.supporting                                  # projected, never membership
-    assert (ci["subject"], ci["object"], ci["direction"]) == (met.member_id, d, "medication->disease")
-    assert ci["source_ids"] == ["optimuskg:DRG-DIS:CHEMBL_MET->MONDO_T2DM:CONTRAINDICATION"]
-    assert len(m.edges) == len(motifs(run)["KG:MONDO_T2DM"].edges)                 # same pair: no new edge
-    assert "CONTRAINDICATION" not in met.relation_types and "CONTRAINDICATION" not in m.relation_types
-    for p in run2.patients:                       # an evaluated statement (matched or not) is never projected again
-        for mo in p.motifs:
-            ids = {x.member_id: x for x in mo.members}
-            anchor = next(x.member_id for x in mo.members if x.role == "disease_concept")
-            attr = {(x.kind, x.concept): x.member_id for x in mo.members if x.role == "attribute"}
-            evaluated = {(r.source, r.relation_type, *((anchor, a) if r.direction.startswith("disease") else (a, anchor)))
-                         for r in p.relations if r.disease_key == mo.disease_key
-                         and (a := attr.get((r.attribute_kind, r.attribute_key)))}
-            supporting = {s for x in ids.values() for s in x.supporting}
-            for e in mo.edges:
-                for x in e.records:
-                    if x["relation_id"] not in supporting and x["relation_id"] not in {r.relation_id for r in p.relations}:
-                        assert (x["source"], x["relation_type"], x["subject"], x["object"]) not in evaluated
+    assert _edge(m, met.member_id, d) is None                                    # never to the disease concept
+
+
+def test_several_references_between_two_members_are_one_edge_with_every_assertion(referenced):
+    m = motifs(referenced)["KG:MONDO_T2DM"]
+    met, a = _med(m, D.MET), _med(m, D.DRUG_A)
+    e = _edge(m, met.member_id, a.member_id)
+    assert e.rel == "fhir_reference"
+    assert [(x["path"], x["subject"], x["assertions"]) for x in e.records] == [
+        ("MedicationAdministration.partOf", a.member_id, [["MedicationAdministration/m4", "MedicationAdministration/m1"]]),
+        ("MedicationAdministration.supportingInformation", a.member_id,
+         [["MedicationAdministration/m4", "MedicationAdministration/m1"]])]
+
+
+def test_references_within_one_member_are_its_provenance_never_a_self_loop(referenced):
+    m = motifs(referenced)["KG:MONDO_T2DM"]
+    met = _med(m, D.MET)
+    assert met.internal_references == ({"source": "FHIR", "path": "MedicationAdministration.partOf",
+                                        "assertions": [["MedicationAdministration/m2", "MedicationAdministration/m1"]]},)
+    assert not any(e.source == e.target for e in m.edges)
+
+
+def test_only_record_references_resolved_in_the_bundle_are_kept(referenced):
+    syn1 = next(p for p in referenced.patients if p.patient_id == "SYN-1")
+    assert ("MedicationAdministration/m1", "MedicationAdministration.supportingInformation",
+            "Observation/NOPE not in bundle") in syn1.unresolved                  # reported, never guessed
+    m = motifs(referenced)["KG:MONDO_T2DM"]
+    c2 = next(x.member_id for x in m.members if x.source_fact_ids == ("Condition/c2",))
+    assert not any(c2 in (e.source, e.target) for e in m.edges if e.rel == "fhir_reference")   # Annotation, HDS, contained
+    assert all(x["source"] == "FHIR" for e in m.edges for x in e.records)
 
 
 def members_role(m, member_id):
@@ -327,7 +382,8 @@ def test_relations_are_concept_level_with_readable_evidence_and_a_reason_when_un
 def test_an_hpo_path_is_relation_provenance_never_a_node(run):
     m = motifs(run)["KG:MONDO_T2DM"]
     assert not any(x.concept == "HP_ABN" for x in m.members)
-    assert any("HP_ABN" in x["match"] for e in m.edges for x in e.records)
+    supporting = {i for x in m.members for i in x.supporting}
+    assert any("HP_ABN" in r.match for r in rels(run, "KG:MONDO_T2DM") if r.relation_id in supporting)
 
 
 def test_every_matched_relation_has_its_attribute_in_its_motif(run):
@@ -434,3 +490,13 @@ def test_different_products_of_one_ingredient_set_are_one_attribute_with_both_ke
     product, occurrences = out["ing:C1"]
     assert [f.fact_id for f in occurrences] == ["M/1", "M/2"] and len(product.representations) == 2
     assert product.codes == ("rx|a", "rx|b")
+
+
+def test_the_original_record_view_states_its_references(referenced):
+    rec = next(p for p in referenced.patients if p.patient_id == "SYN-1").record["references"]
+    between = [(x["path"], x["target_type"], x["count"]) for x in rec["between_records"]]
+    assert ("MedicationAdministration.reasonReference", "Condition", 1) in between
+    assert between.count(("MedicationAdministration.partOf", "MedicationAdministration", 1)) == 2   # m2 -> m1, m4 -> m1
+    assert ("MedicationAdministration.supportingInformation", "MedicationAdministration", 1) in between   # by fullUrl
+    assert {"resource": "MedicationAdministration/m1", "field": "MedicationAdministration.supportingInformation",
+            "detail": "Observation/NOPE not in bundle"} in rec["unresolved"]

@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { buildRun, sectionsFromFiles } from "./data";
 import { motifGraph, motifTitle, patientGraph, type Options } from "./graph/build";
 import { layered, radial } from "./graph/layout";
-import { dueToRelation, files, motif, relation, unsupportedRelation } from "./test/fixture";
-import { statements } from "./panels/Reasoning";
-import type { Motif } from "./types";
+import { dueToRelation, files, medrtRelation, motif, relation, unsupportedRelation } from "./test/fixture";
+import { references, statements } from "./panels/Reasoning";
+import type { Motif, Relation } from "./types";
 
 const m = motif as unknown as Motif;
 const opts = (o: Partial<Options> = {}): Options => ({ results: "grouped", patientLinks: false, hidden: new Set(), ...o });
@@ -23,58 +23,42 @@ describe("loading", () => {
 });
 
 describe("motif graph", () => {
-  it("draws the matched knowledge relationship as a support link with its native predicate", () => {
-    const link = draw().edges.find((e) => e.relationIds.includes("r1"))!;
-    expect(link.kind).toBe("support");
-    expect(link.label).toBe("indication");
-    expect(link.directed).toBe(true);
-    expect(link.ends).toEqual(["Synthdrug", "Synthetic disease"]);
+  it("never draws knowledge as an edge: membership is explained from supporting, not drawn", () => {
+    const g = draw({ patientLinks: true });
+    const med = g.nodes.find((n) => n.id === "med")!, d = g.nodes.find((n) => n.group === "disease")!;
+    expect(g.edges.some((e) => new Set([e.source, e.target]).has(med.id) && new Set([e.source, e.target]).has(d.id))).toBe(false);
+    const legacy = { ...motif, edges: [...motif.edges, { source: "med", target: "d", rel: "knowledge_relation", prov: "context",
+      relation_ids: ["r1"], records: [{ relation_id: "r1", relation_type: "INDICATION" }] }] } as unknown as Motif;
+    expect(motifGraph(legacy, opts({ patientLinks: true })).edges).toEqual(g.edges);     // an older run's knowledge edge: not drawn
+    const why = statements(m, [relation, medrtRelation] as unknown as Relation[]);
+    expect(why.get("med")!.map((s) => [s.record.relation_type, s.subject?.member_id, s.object?.member_id])).toEqual([["INDICATION", "med", "d"]]);
+    expect(why.get("med2")!.map((s) => s.record.relation_id)).toEqual(["r6"]);
   });
 
-  it("draws one edge per vertex pair holding every statement, directed only when they all read the same way", () => {
-    const rec = (relation_id: string, relation_type: string, subject: string, object: string) =>
-      ({ relation_id, relation_type, subject, object, direction: "", match: "exact", source: "S", source_ids: [], evidence: [], occurrence_fact_ids: [] });
-    const one = (records: object[]) => ({ ...motif, edges: [...motif.edges.filter((e) => !e.relation_ids?.includes("r1")),
-      { source: "d", target: "med", rel: "knowledge_relation", prov: "context", relation_ids: records.map((r: any) => r.relation_id),
-        relation_types: [...new Set(records.map((r: any) => r.relation_type))].sort(), records }] }) as unknown as Motif;
-    const same = motifGraph(one([rec("a", "INDICATION", "med", "d"), rec("b", "MEDRT_may_treat", "med", "d")]), opts());
-    const both = same.edges.filter((e) => e.kind === "support" && e.relationIds.includes("a"));
-    expect(both).toHaveLength(1);
-    expect(both[0]).toMatchObject({ source: "med", target: "d", directed: true, label: "indication, may treat" });
-    const mixed = motifGraph(one([rec("a", "INDICATION", "med", "d"), rec("c", "MEDRT_may_be_treated_by", "d", "med")]), opts());
-    const pair = mixed.edges.filter((e) => e.kind === "support" && e.relationIds.includes("a"));
-    expect(pair).toHaveLength(1);
-    expect(pair[0]).toMatchObject({ directed: false, label: "indication, may be treated by" });
-  });
-
-  it("draws a statement between two members as a member link that can be hidden, and folds a source's inverse row", () => {
-    const rec = (relation_id: string, relation_type: string, subject: string, object: string, reciprocal_of: string | null = null) =>
-      ({ relation_id, relation_type, subject, object, reciprocal_of, direction: "medication->measurement_phenotype", match: "exact",
-        source: "UMLS", source_ids: [], evidence: [], occurrence_fact_ids: [] });
-    const records = [rec("x", "MEDRT_may_treat", "med", "lab", "y"), rec("y", "MEDRT_may_be_treated_by", "lab", "med", "x")];
-    const linked = { ...motif, edges: [...motif.edges, { source: "lab", target: "med", rel: "knowledge_relation", prov: "context",
-      relation_ids: ["x", "y"], relation_types: ["MEDRT_may_be_treated_by", "MEDRT_may_treat"], records }] } as unknown as Motif;
-    const between = motifGraph(linked, opts()).edges.filter((e) => e.kind === "between");
+  it("draws a recorded FHIR reference between two members with its path and direction, and keeps its records", () => {
+    const between = draw().edges.filter((e) => e.kind === "between");
     expect(between).toHaveLength(1);
-    expect(motifGraph(linked, opts({ memberLinks: false })).edges.some((e) => e.kind === "between")).toBe(false);
-    expect(motifGraph(linked, opts()).nodes.map((n) => n.id).sort()).toEqual(draw().nodes.map((n) => n.id).sort());   // no vertex added
-    const said = statements(linked).between;
-    expect(said).toHaveLength(1);
-    expect(said[0]).toHaveLength(1);                                                     // one fact, stated both ways
-    expect(said[0][0]).toMatchObject({ bothWays: true, subject: { member_id: "med" }, object: { member_id: "lab" } });
+    expect(between[0]).toMatchObject({ source: "med", target: "med2", directed: true, label: "request",
+                                       paths: ["MedicationAdministration.request"] });
+    expect(between[0].records![0].assertions).toEqual([["MedicationAdministration/a1", "MedicationRequest/q1"]]);
+    expect(references(m).map((r) => [r.path, r.subject?.member_id, r.object?.member_id])).toEqual([
+      ["MedicationAdministration.request", "med", "med2"]]);
   });
 
-  it("names what decided membership on a member-disease edge and lists inferred statements apart", () => {
-    const rec = (relation_id: string, relation_type: string) =>
-      ({ relation_id, relation_type, subject: "d", object: "lab", direction: "disease->measurement", match: "exact", source: "SNOMED CT",
-         source_ids: [], evidence: [], occurrence_fact_ids: [] });
-    const lab = motif.edges.find((e: any) => e.relation_ids?.includes("r4"))!;
-    const withIsA = { ...motif, edges: [...motif.edges.filter((e) => e !== lab),
-      { ...lab, relation_ids: ["r4", "x"], relation_types: ["SNOMED_interprets", "SNOMED_is_a"],
-        records: [rec("r4", "SNOMED_interprets"), rec("x", "SNOMED_is_a")] }] } as unknown as Motif;
-    const e = motifGraph(withIsA, opts()).edges.find((g) => g.relationIds.includes("x"))!;
-    expect(e).toMatchObject({ kind: "support", label: "interprets", also: ["is a"] });
-    expect(motifGraph(withIsA, opts({ memberLinks: false })).edges.find((g) => g.relationIds.includes("x"))!.also).toBeUndefined();
+  it("keeps several paths between two members on one edge, undirected when they read both ways", () => {
+    const two = { ...motif, edges: motif.edges.map((e: any) => e.rel !== "fhir_reference" ? e : { ...e, records: [...e.records,
+      { source: "FHIR", path: "MedicationRequest.basedOn", subject: "med2", object: "med", assertions: [["MedicationRequest/q1", "MedicationAdministration/a1"]] }] }) } as unknown as Motif;
+    const between = motifGraph(two, opts()).edges.filter((e) => e.kind === "between");
+    expect(between).toHaveLength(1);
+    expect(between[0]).toMatchObject({ directed: false, label: "request, based on" });
+  });
+
+  it("draws patient links as recorded references and SemGen's own links as structural", () => {
+    const g = draw({ patientLinks: true });
+    expect(g.edges.find((e) => e.label === "has medication record" && e.target === "med")).toMatchObject({
+      kind: "record", paths: ["MedicationAdministration.subject"] });
+    expect(g.edges.filter((e) => e.label === "interpreted as").every((e) => e.kind === "derived")).toBe(true);
+    expect(g.edges.find((e) => e.label === "resolves to")?.kind).toBe("derived");
   });
 
   it("draws a referenced disease beside the motif as a reference, never a member, and one node per repeated diagnosis", () => {
@@ -131,8 +115,9 @@ describe("patient map", () => {
     expect(link).toMatchObject({ directed: true, label: "due to" });
     expect(g.nodes.find((n) => n.id === link.target)).toBe(related);
     const meds = g.nodes.filter((n) => n.group === "medication");
-    expect(meds).toHaveLength(1);
-    expect(meds[0].members).toHaveLength(2);                                      // shared by both motifs
+    expect(meds).toHaveLength(2);
+    expect(meds.every((n) => n.members.length === 2)).toBe(true);                 // shared by both motifs
+    expect(g.edges.filter((e) => e.kind === "member").every((e) => e.label === "in motif")).toBe(true);   // no predicate drawn
     expect(motifTitle(m)).toBe("Synthetic disease");
   });
 });

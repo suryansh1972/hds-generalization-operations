@@ -1,8 +1,9 @@
 // How one motif was built, step by step, read only from the run: the recorded diagnosis and its concept, every member
-// with the knowledge statement that ties it to the disease, the statements between members, the references to other
-// recorded diseases, and what the motif does not claim. Nothing here is computed beyond grouping what the run wrote.
-import { GROUPS, groupOf, predicate, shortLabel } from "../graph/build";
-import type { EdgeRecord, Member, Motif, Relation } from "../types";
+// with the knowledge that made it a member (explained here, never drawn), the references the patient's record states
+// between members, the references to other recorded diseases, and what the motif does not claim. Nothing here is
+// computed beyond grouping what the run wrote.
+import { GROUPS, fhirName, groupOf, predicate, shortLabel } from "../graph/build";
+import type { FhirRecord, Member, Motif, Relation } from "../types";
 import { Chip, words } from "./ui";
 
 const SYSTEM: Record<string, string> = {
@@ -15,47 +16,46 @@ const MAPPING: Record<string, string> = {
 };
 
 export interface Statement {
-  record: EdgeRecord;
+  record: Relation;
   subject: Member | undefined;
   object: Member | undefined;
   bothWays: boolean;              // the source states it twice (its inverse row): one fact, not two
-  membership: boolean;            // it is why the member is in the motif (in the member's ``supporting``); else projected
 }
 
-/** the knowledge statements of a motif, one per fact (a source's inverse row folded into the statement it mirrors) */
-export function statements(motif: Motif): { toAnchor: Map<string, Statement[]>; between: Statement[][] } {
-  const byId = new Map(motif.members.map((m) => [m.member_id, m]));
+/** why each attribute is in the motif: the matched knowledge statements of its ``supporting`` (one per fact, a
+ *  source's inverse row folded into the statement it mirrors). Membership evidence, never a drawn edge. */
+export function statements(motif: Motif, related: Relation[]): Map<string, Statement[]> {
   const anchor = motif.members.find((m) => m.role === "disease_concept");
-  const supporting = new Set(motif.members.flatMap((m) => m.supporting ?? []));
-  const toAnchor = new Map<string, Statement[]>(), between: Statement[][] = [];
-  for (const e of motif.edges) {
-    const records = e.records ?? [];
-    if (!records.length) continue;
-    const ids = new Set(records.map((r) => r.relation_id));
-    const out: Statement[] = [];
-    const folded = new Set<string>();
-    for (const r of records) {
-      if (folded.has(r.relation_id)) continue;
+  const byId = new Map(related.map((r) => [r.relation_id, r]));
+  const out = new Map<string, Statement[]>();
+  for (const a of motif.members) {
+    const ids = new Set(a.supporting ?? []);
+    const folded = new Set<string>(), list: Statement[] = [];
+    for (const id of a.supporting ?? []) {
+      const r = byId.get(id);
+      if (!r || folded.has(id)) continue;
       const mirror = r.reciprocal_of && ids.has(r.reciprocal_of) ? r.reciprocal_of : null;
       if (mirror) folded.add(mirror);
       const forward = r.direction.startsWith("disease");
-      const [s, o] = r.subject && r.object ? [r.subject, r.object]
-        : forward ? [anchor?.member_id ?? e.source, e.source === anchor?.member_id ? e.target : e.source]
-          : [e.source === anchor?.member_id ? e.target : e.source, anchor?.member_id ?? e.target];
-      out.push({ record: { ...r, relation_type: r.relation_type ?? e.rel }, subject: byId.get(s), object: byId.get(o), bothWays: !!mirror,
-        membership: supporting.has(r.relation_id) });
+      list.push({ record: r, subject: forward ? anchor : a, object: forward ? a : anchor, bothWays: !!mirror });
     }
-    const ends = [byId.get(e.source), byId.get(e.target)];
-    if (ends.some((m) => m?.role === "disease_concept")) {
-      const attr = ends.find((m) => m?.role === "attribute");
-      if (attr) toAnchor.set(attr.member_id, [...(toAnchor.get(attr.member_id) ?? []), ...out]);
-    } else between.push(out);
+    if (list.length) out.set(a.member_id, list);
   }
-  return { toAnchor, between };
+  return out;
+}
+
+/** one recorded FHIR reference path between two members, as the resources state it */
+export interface Reference { path: string; subject: Member | undefined; object: Member | undefined; assertions: [string, string][] }
+
+/** the patient's recorded references between two members (``fhir_reference`` edges) */
+export function references(motif: Motif): Reference[] {
+  const byId = new Map(motif.members.map((m) => [m.member_id, m]));
+  return motif.edges.filter((e) => e.rel === "fhir_reference").flatMap((e) => (e.records ?? []) as FhirRecord[])
+    .map((r) => ({ path: r.path, subject: byId.get(r.subject ?? ""), object: byId.get(r.object ?? ""), assertions: r.assertions }));
 }
 
 /** the part of a source's evidence that says why it counts, kept as the source wrote it */
-export function why(r: EdgeRecord): string {
+export function why(r: { evidence: string[] }): string {
   const text = r.evidence[0] ?? "";
   const decision = text.match(/decision: (.*)$/);
   if (decision) return decision[1];
@@ -80,15 +80,37 @@ export function Sentence({ s, motif }: { s: Statement; motif: Motif }) {
   );
 }
 
+export function ReferenceSentence({ r, motif }: { r: Reference; motif: Motif }) {
+  return (
+    <span className="sentence">
+      <b>{name(r.subject, motif)}</b> <u>{fhirName(r.path)}</u> <b>{name(r.object, motif)}</b>
+      <small className="muted"> · FHIR <code>{r.path}</code> · {r.assertions.length} recorded reference{r.assertions.length === 1 ? "" : "s"}</small>
+    </span>
+  );
+}
+
 function times(m: Member) {
   const n = m.source_fact_ids?.length ?? 0;
   return n ? `recorded ${n}×` : "recorded";
 }
 
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** how often each FHIR path is stated on the motif's edges of one kind */
+function pathCounts(motif: Motif, keep: (rel: string) => boolean): [string, number][] {
+  const out = new Map<string, number>();
+  for (const e of motif.edges) {
+    if (e.prov !== "asserted" || !keep(e.rel)) continue;
+    for (const r of (e.records ?? []) as FhirRecord[]) if (r.source === "FHIR") out.set(r.path, (out.get(r.path) ?? 0) + r.assertions.length);
+  }
+  return [...out].sort((a, b) => b[1] - a[1]);
+}
+
 export function Reasoning({ motif, related, onPick }: {
   motif: Motif; related: Relation[]; onPick?: (memberId: string) => void;
 }) {
-  const { toAnchor, between } = statements(motif);
+  const toAnchor = statements(motif, related);
+  const between = references(motif);
   const diagnoses = motif.members.filter((m) => m.role === "diagnosis");
   const attrs = motif.members.filter((m) => m.role === "attribute")
     .sort((a, b) => groupOf(a).localeCompare(groupOf(b)) || (a.label ?? "").localeCompare(b.label ?? ""));
@@ -98,20 +120,44 @@ export function Reasoning({ motif, related, onPick }: {
   const reasons = Object.entries(unsupported.reduce<Record<string, number>>((acc, r) => { acc[r.reason] = (acc[r.reason] ?? 0) + 1; return acc; }, {}))
     .sort((a, b) => b[1] - a[1]).slice(0, 3);
   const links = motif.disease_links ?? [];
+  // what the record holds for this motif
+  const meds = attrs.filter((a) => a.kind === "medication");
+  const medRecords = meds.reduce((n, a) => n + (a.source_fact_ids?.length ?? 0), 0);
+  const values = motif.members.filter((m) => m.role === "observation").flatMap((m) => m.values ?? []);
+  const outside = values.filter((v) => v.bucket && v.bucket !== "within_reference_interval").length;
+  const findings = attrs.filter((a) => a.kind === "measurement_phenotype");
+  // how the graph is built
+  const toPatient = pathCounts(motif, (rel) => rel.startsWith("has_"));
+  const internal = motif.members.reduce((n, m) => n + (m.internal_references ?? []).reduce((k, r) => k + r.assertions.length, 0), 0);
+  const structural = motif.edges.filter((e) => e.prov !== "asserted").length;
+  const toDiagnosis = between.some((r) => [r.subject?.role, r.object?.role].includes("diagnosis"));
   return (
     <ol className="steps">
       <li>
-        <h5>The patient's recorded diagnosis</h5>
+        <span className="stage">Stage 1 · patient record</span>
+        <h5>What the patient's record states</h5>
         <p><b>{[...new Set(diagnoses.map((d) => d.label))].join(" / ")}</b> is recorded {diagnoses.length}×
-          {stays ? ` in ${stays} hospital stay${stays === 1 ? "" : "s"}` : ""}{codes.length ? ` (${codes.join(", ")})` : ""}.</p>
-        <p className="muted">It is resolved to the concept <b>{motif.disease_label}</b>: {MAPPING[motif.disease_mapping] ?? words(motif.disease_mapping)}.
-          This disease is the anchor; the motif is built around it.</p>
+          {stays ? ` in ${plural(stays, "hospital stay")}` : ""}{codes.length ? ` (${codes.join(", ")})` : ""}.</p>
+        <p className="muted">
+          {meds.length > 0 && <>{plural(medRecords, "medication record")} ({plural(meds.length, "medication")}). </>}
+          {values.length > 0 && <>{plural(values.length, "lab result")}, each marked low / normal / high against the lab's own range
+            ({outside} outside it); the mark is a number only and never creates a finding. </>}
+          Every record is read as the FHIR bundle states it, with its references to other resources.</p>
       </li>
       <li>
-        <h5>Why these are in the motif</h5>
-        <p className="muted">Each of the patient's own records below is tied to {motif.disease_label} by a knowledge statement about the two
-          concepts. Nothing the patient has no record of is added. A line marked <i>also known</i> is further knowledge about the same
-          two concepts: it did not decide membership.</p>
+        <span className="stage">Stage 2 · concept resolution</span>
+        <h5>What the records mean</h5>
+        <p className="muted">The diagnosis is resolved to the concept <b>{motif.disease_label}</b>: {MAPPING[motif.disease_mapping] ?? words(motif.disease_mapping)}.
+          This disease is the anchor; the motif is built around it.
+          {meds.length > 0 && " Each medication record is resolved to its ingredients, and records with the same ingredients become one member."}
+          {findings.length > 0 && " A lab finding is the data provider's own interpretation of a result, kept only when it agrees with the low / normal / high mark."}</p>
+      </li>
+      <li>
+        <span className="stage">Stage 3 · identification</span>
+        <h5>Why these records are members</h5>
+        <p className="muted">A record joins the motif only when a biomedical knowledge source relates its concept to {motif.disease_label}.
+          This decides membership; it is general knowledge about the two concepts, not a link recorded for this patient, so it is
+          never drawn as a line.</p>
         <ul className="story">
           {attrs.map((a) => {
             const g = groupOf(a);
@@ -121,42 +167,54 @@ export function Reasoning({ motif, related, onPick }: {
                 <button onClick={() => onPick?.(a.member_id)} title="show it in the graph">
                   <i style={{ "--node": GROUPS[g].color } as React.CSSProperties} />
                   <span><b>{shortLabel(a.label ?? "", 90)}</b> <small className="muted">{GROUPS[g].label.toLowerCase()} · {times(a)}</small></span>
-                  {ss.filter((s) => s.membership).map((s) => (
+                  {ss.map((s) => (
                     <span key={s.record.relation_id} className="rel"><Sentence s={s} motif={motif} />
                       {why(s.record) && <span className="why">{shortLabel(why(s.record), 170)}</span>}</span>
-                  ))}
-                  {ss.filter((s) => !s.membership).map((s) => (
-                    <span key={s.record.relation_id} className="rel also"><small className="muted">also known, not why it is here: </small>
-                      <Sentence s={s} motif={motif} /></span>
                   ))}
                 </button>
               </li>
             );
           })}
         </ul>
+        <p className="muted">{unsupported.length
+          ? <>{plural(unsupported.length, "other knowledge statement")} about this disease and the patient's records {unsupported.length === 1 ? "was" : "were"} checked
+            and did not support membership{reasons.length > 0 && <>: {reasons.map(([r, n], i) => <Chip key={i} tone="neutral">{n} × {shortLabel(r, 60)}</Chip>)}</>}</>
+          : "No other knowledge about this disease and the patient's records was found."}</p>
       </li>
       <li>
-        <h5>How the members relate to each other</h5>
-        {between.length ? (
-          <>
-            <p className="muted">Direct knowledge statements between two records already in the motif (pink dashed arcs). They add
-              connections, never members.</p>
-            <ul className="plain between">
-              {between.slice(0, 20).map((ss, i) => (
-                <li key={i}>
-                  <button className="link" onClick={() => ss[0].subject && onPick?.(ss[0].subject.member_id)} title="show it in the graph">
-                    {ss.map((s) => <div key={s.record.relation_id}><Sentence s={s} motif={motif} />
-                      {why(s.record) && <div className="why">{shortLabel(why(s.record), 170)}</div>}</div>)}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {between.length > 20 && <p className="muted">first 20 of {between.length}</p>}
-          </>
-        ) : <p className="muted">No knowledge source states a direct relationship between two members of this motif.</p>}
+        <span className="stage">Stage 4 · construction</span>
+        <h5>How the graph is drawn: only what the record links</h5>
+        <p className="muted">The members above are joined by the references their FHIR resources state, nothing else: no shared
+          encounter, date or code is a link, and nothing is inferred.</p>
+        <ul className="plain claims">
+          <li><b>{plural(toPatient.reduce((n, [, k]) => n + k, 0), "reference")}</b> to the patient (grey lines):{" "}
+            {toPatient.map(([path, n]) => <Chip key={path} tone="neutral">{n} × {path}</Chip>)}</li>
+          <li>{between.length
+            ? <><b>{plural(between.length, "reference path")}</b> between two members (pink lines):</>
+            : <>No reference between two members: they are linked only through the patient.</>}
+            {between.length > 0 && (
+              <ul className="plain between">
+                {between.slice(0, 20).map((r, i) => (
+                  <li key={i}>
+                    <button className="link" onClick={() => r.subject && onPick?.(r.subject.member_id)} title="show it in the graph">
+                      <ReferenceSentence r={r} motif={motif} />
+                    </button>
+                  </li>
+                ))}
+                {between.length > 20 && <li className="muted">first 20 of {between.length}</li>}
+              </ul>
+            )}</li>
+          {internal > 0 && <li>{plural(internal, "reference")} within one member (e.g. an administration to its own order): kept as
+            that member's provenance, not drawn.</li>}
+          {!toDiagnosis && <li>No line joins the disease and a member: no resource in this record refers to the diagnosis (the record
+            states no reason for a medication).</li>}
+          {structural > 0 && <li>{plural(structural, "dotted line")}: SemGen's own steps (diagnosis → concept, result → mark → finding),
+            not relationships the record states.</li>}
+        </ul>
       </li>
       {links.length > 0 && (
         <li>
+          <span className="stage">References</span>
           <h5>Other recorded diseases it refers to</h5>
           <ul className="plain">{links.map((l, i) => (
             <li key={i}><b>{l.direction.startsWith("disease") ? motif.disease_label : l.other_label}</b> <u>{predicate(l.relation_type)}</u>{" "}
@@ -166,14 +224,12 @@ export function Reasoning({ motif, related, onPick }: {
         </li>
       )}
       <li>
+        <span className="stage">Limits</span>
         <h5>What this motif does not claim</h5>
         <ul className="plain claims">
-          <li>Every statement is general biomedical knowledge about the concepts, not a fact recorded for this patient.</li>
-          <li>It does not say why a drug was given, what caused a finding, or that an interaction happened.</li>
-          <li>{unsupported.length
-            ? <>{unsupported.length} other knowledge statement{unsupported.length === 1 ? " was" : "s were"} checked and did not support a match
-              {reasons.length > 0 && <>: {reasons.map(([r, n], i) => <Chip key={i} tone="neutral">{n} × {shortLabel(r, 60)}</Chip>)}</>}</>
-            : "No other knowledge about this disease and the patient's records was found."}</li>
+          <li>Membership is general biomedical knowledge about the concepts, not a fact recorded for this patient.</li>
+          <li>It does not say why a drug was given or what caused a finding.</li>
+          <li>A research candidate, not a clinically validated finding.</li>
         </ul>
       </li>
     </ol>
@@ -182,8 +238,7 @@ export function Reasoning({ motif, related, onPick }: {
 
 /** the line above a motif's graph: what it is, from which record, and what it holds */
 export function MotifBanner({ motif }: { motif: Motif }) {
-  const { between, toAnchor } = statements(motif);
-  const inferred = [...toAnchor.values()].flat().filter((s) => !s.membership).length;
+  const between = motif.edges.filter((e) => e.rel === "fhir_reference").length;
   const attrs = motif.members.filter((m) => m.role === "attribute");
   const by = attrs.reduce<Record<string, number>>((acc, a) => { const g = groupOf(a); acc[g] = (acc[g] ?? 0) + 1; return acc; }, {});
   const codes = [...new Set(motif.disease_codes.map((c) => { const [s, v] = c.split("|"); return SYSTEM[s] ? `${SYSTEM[s]} ${v}` : ""; }).filter(Boolean))];
@@ -200,8 +255,7 @@ export function MotifBanner({ motif }: { motif: Motif }) {
           <span key={g} className="count"><i style={{ "--node": GROUPS[g as keyof typeof GROUPS].color } as React.CSSProperties} />
             <b>{n}</b> {GROUPS[g as keyof typeof GROUPS].label.toLowerCase()}</span>
         ))}
-        {between.length > 0 && <span className="count"><i className="line between" /><b>{between.length}</b> inferred between members</span>}
-        {inferred > 0 && <span className="count"><i className="line also" /><b>{inferred}</b> inferred with the disease</span>}
+        {between > 0 && <span className="count"><i className="line between" /><b>{between}</b> recorded link{between === 1 ? "" : "s"} between members</span>}
         {(motif.disease_links?.length ?? 0) > 0 && <span className="count"><i className="line link" /><b>{motif.disease_links!.length}</b> referenced disease{motif.disease_links!.length === 1 ? "" : "s"}</span>}
       </div>
     </div>

@@ -13,7 +13,7 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, la
   selected: string | null;
   query: string;
   showEdgeLabels: boolean;
-  labelKnowledge?: boolean;       // always name the knowledge arrows (a motif); off on the busy patient map
+  labelKnowledge?: boolean;       // always name disease references and few recorded links (a motif); off on the busy patient map
   onSelect: (node: GNode | null, edge: GEdge | null) => void;
   onOpen?: (node: GNode) => void;
 }) {
@@ -104,7 +104,7 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, la
   const inv = Math.min(2.2, Math.max(1, 1 / t.k));
   const dim = (id: string) => (near ? !near.has(id) : found ? !found.has(id) : false);
   const detailed = t.k > 0.42 || graph.nodes.length < 40;
-  // statements between members are named on the graph only while there are few of them (else on hover / selection)
+  // recorded references between members are named on the graph only while there are few of them (else on hover / selection)
   const nameBetween = graph.edges.filter((e) => e.kind === "between").length <= 2;
 
   return (
@@ -123,11 +123,11 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, la
             const faded = near ? !lit : found ? !(found.has(e.source) || found.has(e.target)) : false;
             const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
             // the name sits near the attribute end, where the arrows have spread apart
-            const t = e.kind === "support" ? (b.x >= a.x ? 0.74 : 0.26) : 0.5, u = 1 - t;
+            const t = e.kind === "member" ? (b.x >= a.x ? 0.74 : 0.26) : 0.5, u = 1 - t;
             const tag = layout === "layered"
               ? { x: u ** 3 * a.x + 3 * u * u * t * mid.x + 3 * u * t * t * mid.x + t ** 3 * b.x, y: u ** 3 * a.y + 3 * u * u * t * a.y + 3 * u * t * t * b.y + t ** 3 * b.y }
               : { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
-            // two members sit in one column: their statement is an arc to the right, past the labels; wider spans arc further
+            // two members sit in one column: their reference is an arc to the right, past the labels; wider spans arc further
             const arc = e.kind === "between" && layout === "layered" ? Math.min(400, 290 + 0.3 * Math.abs(b.y - a.y)) : 0;
             const path = arc
               ? `M${a.x},${a.y} C${Math.max(a.x, b.x) + arc},${a.y} ${Math.max(a.x, b.x) + arc},${b.y} ${b.x},${b.y}`
@@ -138,14 +138,10 @@ export function GraphCanvas({ graph, layout, selected, query, showEdgeLabels, la
             return (
               <g key={e.id} className={`edge ${e.kind}${lit ? " lit" : ""}${faded ? " faded" : ""}`}>
                 <path d={path} markerEnd={e.directed ? "url(#arrow)" : undefined} vectorEffect="non-scaling-stroke" />
-                {e.also && <path d={path} className="also" transform={`translate(0 ${4 * inv})`} vectorEffect="non-scaling-stroke" />}
                 <path d={path} className="hit" onPointerDown={(ev) => ev.stopPropagation()}
                       onClick={() => onSelect(null, e)}><title>{e.label}</title></path>
-                {(showEdgeLabels || (labelKnowledge && (e.kind === "support" || e.kind === "link" || (e.kind === "between" && nameBetween))) || selected === e.id || (lit && hover !== null)) && !faded && detailed && (
+                {(showEdgeLabels || (labelKnowledge && (e.kind === "link" || (e.kind === "between" && nameBetween))) || selected === e.id || (lit && hover !== null)) && !faded && detailed && (
                   <text x={tag.x} y={tag.y - 5 * inv} textAnchor="middle" style={{ fontSize: `${10.5 * inv}px` }}>{shortLabel(e.label, 40)}</text>
-                )}
-                {e.also && !faded && detailed && (
-                  <text className="also" x={tag.x} y={tag.y + 13 * inv} textAnchor="middle" style={{ fontSize: `${10 * inv}px` }}>+ {shortLabel(e.also.join(", "), 36)}</text>
                 )}
               </g>
             );

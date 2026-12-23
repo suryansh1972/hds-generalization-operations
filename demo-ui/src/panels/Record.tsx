@@ -1,7 +1,7 @@
 // The patient's original record, as the coded build states it, before any motif is built. Nothing here is derived,
 // mapped or bucketed; the only addition is a badge on each diagnosis saying what the pipeline made of it.
 import { useMemo, useState } from "react";
-import type { Candidate, Motif, PatientRecord, RecordCode, RecordEvent, RecordItem } from "../types";
+import type { Candidate, Motif, PatientRecord, RecordCode, RecordEvent, RecordItem, RecordReferences } from "../types";
 import { Chip, Section, words } from "./ui";
 
 const SYSTEMS: [RegExp, string][] = [
@@ -105,6 +105,50 @@ function values(r: RecordItem) {
 
 const match = (q: string, ...parts: (string | undefined)[]) => !q || parts.some((p) => p?.toLowerCase().includes(q));
 
+/** the record's FHIR references as written: every element path, and the references from one clinical record to another */
+function References({ refs, query }: { refs: RecordReferences; query: string }) {
+  const total = refs.by_path.reduce((n, r) => n + r.count, 0);
+  const between = refs.between_records.filter((r) => match(query, r.path, r.source, r.target));
+  const linked = refs.between_records.reduce((n, r) => n + r.count, 0);
+  const [all, setAll] = useState(false);
+  const shown = all ? between : between.slice(0, 40);
+  return (
+    <Section title="References in the record (FHIR)" count={total} open>
+      <p className="note">Every reference the patient's FHIR resources state, as written: the element of the referring resource
+        and the type of resource it points to. Nothing is inferred; a shared stay or time is not a reference. These are the only
+        relationships a motif's graph draws.</p>
+      <table className="grid">
+        <thead><tr><th>Element</th><th>Points to</th><th className="num">References</th></tr></thead>
+        <tbody>{refs.by_path.map((r) => (
+          <tr key={r.path + r.target_type}><td><code>{r.path}</code></td><td>{r.target_type}</td><td className="num">{r.count.toLocaleString()}</td></tr>))}
+        </tbody>
+      </table>
+      <h4 className="sub">From one clinical record to another <small className="muted">({linked.toLocaleString()} references)</small></h4>
+      {between.length ? (
+        <>
+          <table className="grid">
+            <thead><tr><th>Record</th><th>Element</th><th>Refers to</th><th className="num">×</th></tr></thead>
+            <tbody>{shown.map((r, i) => (
+              <tr key={i}>
+                <td>{r.source} <small className="muted">{r.source_type}</small></td><td><code>{r.path.split(".").pop()}</code></td>
+                <td>{r.target} <small className="muted">{r.target_type}</small></td><td className="num">{r.count}</td>
+              </tr>))}
+            </tbody>
+          </table>
+          {between.length > 40 && <button className="link" onClick={() => setAll(!all)}>{all ? "show fewer" : `show all ${between.length}`}</button>}
+        </>
+      ) : <p className="muted">{refs.between_records.length ? "None matches the search." : "No clinical record refers to another (every reference points to the patient, a stay or a specimen)."}</p>}
+      <p className="note">No resource in this record refers to a diagnosis: the record states no reason for a medication or a test.</p>
+      {refs.unresolved.length > 0 && (
+        <>
+          <h4 className="sub">Not in the bundle <small className="muted">({refs.unresolved.length})</small></h4>
+          <ul className="plain">{refs.unresolved.slice(0, 30).map((u, i) => <li key={i}><code>{u.resource}</code> · {u.field}: {u.detail}</li>)}</ul>
+        </>
+      )}
+    </Section>
+  );
+}
+
 export function RecordPanel({ record, candidates, motifs, onOpenMotif }: {
   record: PatientRecord; candidates: Candidate[]; motifs: Motif[]; onOpenMotif: (id: string) => void;
 }) {
@@ -147,6 +191,8 @@ export function RecordPanel({ record, candidates, motifs, onOpenMotif }: {
         <div className="kpi"><b>{record.procedures.length}</b><span>procedures</span><small>&nbsp;</small></div>
         <div className="kpi"><b>{record.counts.medication ?? 0}</b><span>medication events</span><small>{record.medications.length} drugs</small></div>
         <div className="kpi"><b>{(record.counts.observation ?? 0).toLocaleString()}</b><span>measurements</span><small>{record.observations.length} kinds</small></div>
+        {record.references && <div className="kpi"><b>{record.references.by_path.reduce((n, r) => n + r.count, 0).toLocaleString()}</b><span>FHIR references</span>
+          <small>{record.references.between_records.reduce((n, r) => n + r.count, 0).toLocaleString()} record → record</small></div>}
       </div>
 
       <Section title="Stays" count={record.stays.length} open>
@@ -164,6 +210,8 @@ export function RecordPanel({ record, candidates, motifs, onOpenMotif }: {
         </table>
         {record.no_stay_facts > 0 && <p className="note">{record.no_stay_facts} recorded facts name no stay.</p>}
       </Section>
+
+      {record.references && <References refs={record.references} query={q} />}
 
       <Section title="Diagnoses" count={conditions.length} open>
         <p className="note">Each diagnosis with the codes the record gives it. The badge says what the pipeline made of it: part of a motif,

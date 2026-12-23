@@ -49,11 +49,12 @@ describe("app", () => {
   it("explains the motif in plain statements and opens a statement's node", async () => {
     render(<App />);
     await openPatient();
-    expect(screen.getByText("Why these are in the motif")).toBeTruthy();
+    expect(screen.getByText("Why these records are members")).toBeTruthy();
+    expect(screen.getByText("How the graph is drawn: only what the record links")).toBeTruthy();
     fireEvent.click(screen.getAllByTitle("show it in the graph").find((b) => b.textContent?.includes("Synthdrug"))!);
     expect(screen.getByText("Synthdrug 5 mg")).toBeTruthy();                       // the node's detail
     fireEvent.click(screen.getByRole("button", { name: "← motif summary" }));
-    expect(screen.getByText("Why these are in the motif")).toBeTruthy();
+    expect(screen.getByText("Why these records are members")).toBeTruthy();
   });
 
   it("opens example motifs from the overview", async () => {
@@ -75,6 +76,8 @@ describe("app", () => {
     expect(screen.getByText("5 mg, 10 mg · PO")).toBeTruthy();                      // grouped medication events
     expect(screen.getByText(/recorded range 150–400 K\/uL/)).toBeTruthy();
     expect(screen.getByText(/4 readings HDS added/)).toBeTruthy();                  // counted, not mixed into the record
+    expect(screen.getByText("References in the record (FHIR)")).toBeTruthy();     // the record's own references, as written
+    expect(screen.getByText("Synthdrug hydrochloride")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("find in record"), { target: { value: "platelet" } });
     expect(screen.queryByText("Related disease")).toBeNull();
     fireEvent.change(screen.getByLabelText("find in record"), { target: { value: "" } });

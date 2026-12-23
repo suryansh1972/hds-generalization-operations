@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Patient-grounded edges.** Knowledge decides membership; the patient's FHIR references decide the edges. Ingestion keeps
+  every FHIR `Reference` element of a fact's resource (`Fact.references`: element path, resolved target; references inside
+  HDS extensions are not the record's; an unresolvable target is listed in `references.jsonl`); `Record.patient_ref` names
+  the bundle's Patient. Construction no longer draws membership statements as `knowledge_relation` edges and no longer
+  projects knowledge between members (`member_relations`, `MemberConcepts` and `OptimusKG.edges_between` removed).
+  **Edge schema**: patient edges (`has_*`) keep their names and orientation and now carry `records` with the FHIR `subject`
+  path; a reference between two members' resources is a `fhir_reference` edge (`prov = asserted`), one per pair, its
+  `records` grouped by path and direction, `{source: "FHIR", path, subject, object, assertions}`, `relation_types` = paths;
+  references within one member are `MotifMember.internal_references`; structural edges are unchanged and have no records.
+  `relation_ids` on edges is always empty. `MOTIF_DEFINITION_VERSION` unchanged. Demo cohort: motif ids, members (every
+  existing field), `supporting`, relation records, candidates, diagnoses, mappings and the report identical; 976 knowledge
+  edges removed; 90 `fhir_reference` edges in 68 motifs (662 assertions: `MedicationAdministration.request`,
+  `MedicationDispense.authorizingPrescription` between ingredient sets); 5,307 within-member references on 317 members; every
+  assertion found in the original bundles. `annotate` builds `why_in_motif` from `supporting`.
 - **One edge per vertex pair; knowledge statements between members.** A motif keeps one edge per vertex pair: every knowledge
   statement on a pair is one record of that edge (`relation_type`, `subject` -> `object`, source, evidence), so two sources or
   predicates no longer make parallel edges. MED-RT inverse rows of one statement are marked `reciprocal_of` (also on relation

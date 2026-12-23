@@ -19,6 +19,12 @@ build states and keeps where every value came from.
   has no stay and is listed in ``Record.unresolved``. No encounter is ever inferred.
 - **Attribution**: a resource whose ``subject`` is not the bundle's Patient is not a fact; it is listed in
   ``Record.unresolved`` (``subject``).
+- **References**: every FHIR ``Reference`` element of a fact's resource (an object holding a ``reference`` string and
+  only Reference elements), wherever it sits, is kept on the fact as ``(path, target)``: the element path as the
+  resource states it (``MedicationAdministration.request``) and the target resource (``Type/id``), resolved against the
+  bundle by its ``Type/id`` or the entry's ``fullUrl``. Nothing is interpreted. A reference inside an HDS extension
+  (``urn:hds:``) is the coded build's, not the record's, and is not kept; a contained reference (``#id``) is part of its
+  own resource. A target not in the bundle is never guessed: it is listed in ``Record.unresolved``.
 """
 from __future__ import annotations
 
@@ -33,6 +39,8 @@ from semgen.ingestion.coded_build import CodedBuild, FhirError
 ADDED = "urn:hds:fhir:coding-added"
 REPLACED = "urn:hds:fhir:replaced-codings"
 FINDING = "urn:hds:fhir:derived-finding"
+HDS_EXTENSION = "urn:hds:"     # the coded build's own extensions: never the record's references
+REFERENCE_ELEMENTS = frozenset({"reference", "type", "identifier", "display", "id", "extension"})   # FHIR Reference
 __all__ = ["AddedCoding", "CodedBuild", "Coding", "DerivedFact", "Encounter", "Fact", "FhirError", "Quantity", "Range",
            "Record", "load_record"]
 MEDICATION_TYPES = ("MedicationRequest", "MedicationAdministration", "MedicationDispense", "MedicationStatement")
@@ -96,6 +104,7 @@ class Fact:
     dose_text: str | None = None    # medication: the recorded dosage wording (often strength and form)
     layer: Literal["record", "hds_derived"] = "record"
     end_time: str | None = None     # the end of a recorded effective / performed period (None for a point in time)
+    references: tuple[tuple[str, str], ...] = ()   # (FHIR element path, target "Type/id") of every resolved Reference
 
 
 @dataclass(frozen=True)
@@ -133,6 +142,7 @@ class Record:
     unresolved: tuple[tuple[str, str, str], ...]     # (resource reference, field, target or reason)
     source_sha256: dict[str, str] = field(default_factory=dict)   # file kind -> sha256
     derived: tuple[DerivedFact, ...] = ()
+    patient_ref: str | None = None                   # the bundle's Patient ("Patient/<id>")
 
     def of_kind(self, kind: FactKind) -> tuple[Fact, ...]:
         return tuple(f for f in self.facts if f.kind == kind)
@@ -206,6 +216,31 @@ def _ref_id(ref: Any, kind: str) -> str | None:
     return r.split("/", 1)[1] if isinstance(r, str) and r.startswith(kind + "/") else None
 
 
+def _references(r: dict) -> list[tuple[str, str]]:
+    """Every FHIR Reference element of a resource as ``(path, reference)``, in document order. An object is a Reference
+    when it holds a ``reference`` string and no element a Reference does not have. HDS extensions and contained
+    resources are not walked."""
+    out: list[tuple[str, str]] = []
+
+    def walk(o: Any, path: str) -> None:
+        if isinstance(o, dict):
+            if isinstance(o.get("reference"), str) and o.keys() <= REFERENCE_ELEMENTS:
+                out.append((path, o["reference"]))
+                return
+            for k, v in o.items():
+                if k in ("extension", "modifierExtension"):
+                    for e in _as_list(v):
+                        if isinstance(e, dict) and not str(e.get("url", "")).startswith(HDS_EXTENSION):
+                            walk(e, f"{path}.{k}({e.get('url')})")
+                elif k not in ("resourceType", "id", "meta", "text", "contained"):
+                    walk(v, f"{path}.{k}")
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, path)
+    walk(r, r["resourceType"])
+    return out
+
+
 def _time(r: dict) -> str | None:
     for k in ("effectiveDateTime", "authoredOn", "whenHandedOver", "dateAsserted", "performedDateTime", "issued"):
         if r.get(k):
@@ -259,6 +294,12 @@ def load_record(build: CodedBuild, patient_id: str) -> Record:
     shas = {"bundle": sha, **({"derived": derived_sha} if derived_sha else {})}
     entries = [e.get("resource") for e in bundle["entry"]]
     by_ref = {f"{r['resourceType']}/{r['id']}": i for i, r in enumerate(entries) if isinstance(r, dict) and r.get("id")}
+    by_url = {e["fullUrl"]: f"{r['resourceType']}/{r['id']}" for e in bundle["entry"]
+              if isinstance(e, dict) and isinstance(e.get("fullUrl"), str) and isinstance(r := e.get("resource"), dict)
+              and r.get("id")}
+
+    def resolve(raw: str) -> str | None:
+        return raw if raw in by_ref else by_url.get(raw)
     patients = [r for r in entries if isinstance(r, dict) and r.get("resourceType") == "Patient"]
     if len(patients) != 1:
         raise FhirError(f"{patient_id}: expected exactly one Patient resource, found {len(patients)}")
@@ -282,6 +323,17 @@ def load_record(build: CodedBuild, patient_id: str) -> Record:
                                             (r.get("class") or {}).get("code"))
     unresolved: list[tuple[str, str, str]] = []
     facts: list[Fact] = []
+
+    def refs_of(r: dict, ref: str) -> tuple[tuple[str, str], ...]:
+        kept = []
+        for path, raw in _references(r):
+            if raw.startswith("#"):
+                continue
+            if (target := resolve(raw)) is not None:
+                kept.append((path, target))
+            elif not any(u[0] == ref and u[2] == f"{raw} not in bundle" for u in unresolved):   # once per target
+                unresolved.append((ref, path, f"{raw} not in bundle"))
+        return tuple(kept)
     for r in entries:
         if not isinstance(r, dict) or r.get("resourceType") not in FACT_TYPES:
             continue
@@ -310,7 +362,7 @@ def load_record(build: CodedBuild, patient_id: str) -> Record:
             dose, route, dose_text = _dosage(r)
             facts.append(Fact(fact_id=ref, kind="medication", raw_codings=_original(cc), added=_added(cc),
                               text=(cc or {}).get("text"), dose=dose, route=route, dose_text=dose_text,
-                              **common))
+                              references=refs_of(r, ref), **common))
             continue
         cc = r.get("code")
         kind: FactKind = "condition" if t == "Condition" else "observation" if t == "Observation" else "procedure"
@@ -318,7 +370,7 @@ def load_record(build: CodedBuild, patient_id: str) -> Record:
         value = Quantity(float(q["value"]), q.get("unit")) if isinstance(q.get("value"), int | float) else None
         facts.append(Fact(fact_id=ref, kind=kind, raw_codings=_original(cc), added=_added(cc), value=value,
                           value_text=r.get("valueString"), reference_range=_range(r) if kind == "observation" else None,
-                          **common))
+                          references=refs_of(r, ref), **common))
         if kind == "observation":
             for e in _ext(r, FINDING):
                 for a in _added(e.get("valueCodeableConcept")):
@@ -326,4 +378,4 @@ def load_record(build: CodedBuild, patient_id: str) -> Record:
                                       layer="hds_derived", **{**common, "category": ()}))
     return Record(patient_id=patient_id, gender=pat.get("gender"), birth_date=pat.get("birthDate"),
                   encounters=encounters, facts=tuple(facts), unresolved=tuple(unresolved), source_sha256=shas,
-                  derived=derived)
+                  derived=derived, patient_ref=pat_ref)

@@ -68,15 +68,13 @@ main.scroll { overflow: auto; }
 
 .edge path { fill: none; stroke: color-mix(in srgb, var(--mut) 40%, transparent); stroke-width: 1.2; }
 .edge path.hit { stroke: transparent; stroke-width: 10; cursor: pointer; }
-.edge.support path:not(.hit) { stroke: color-mix(in srgb, var(--accent) 70%, transparent); stroke-width: 1.8; }
-.edge.between path:not(.hit) { stroke: color-mix(in srgb, var(--c-between) 75%, transparent); stroke-width: 1.7; stroke-dasharray: 6 3; }
-.edge.between text { fill: var(--c-between); }
-.edge path.also { fill: none; stroke: var(--c-between); stroke-width: 1.6; stroke-dasharray: 5 3; pointer-events: none; }
-.edge text.also { fill: var(--c-between); font-weight: 600; }
-.legend i.line.also, .banner i.line.also { border-top: 2px dashed var(--c-between); box-shadow: 0 -4px 0 -2px var(--accent); }
+.edge.record path:not(.hit) { stroke: color-mix(in srgb, var(--mut) 55%, transparent); stroke-width: 1.4; }
+.edge.between path:not(.hit) { stroke: color-mix(in srgb, var(--c-between) 80%, transparent); stroke-width: 1.9; }
+.edge.between text { fill: var(--c-between); font-weight: 600; }
+.edge.member path:not(.hit) { stroke: color-mix(in srgb, var(--accent) 55%, transparent); stroke-width: 1.2; stroke-dasharray: 2 3; }
 .edge.broader path:not(.hit) { stroke: var(--warn); stroke-width: 1.8; stroke-dasharray: 7 4; }
 .edge.context path:not(.hit) { stroke-dasharray: 2 4; }
-.edge.derived path:not(.hit) { stroke: color-mix(in srgb, var(--c-measurement) 55%, transparent); }
+.edge.derived path:not(.hit) { stroke: color-mix(in srgb, var(--c-measurement) 55%, transparent); stroke-dasharray: 1.5 3; }
 .edge.lit path:not(.hit) { stroke-width: 2.8; }
 .edge.faded { opacity: .12; }
 .edge text { font-size: 10px; fill: var(--mut); paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
@@ -186,11 +184,13 @@ div.scroll { flex: 1; min-height: 0; overflow: auto; }
 .codes code { font-size: 11px; background: var(--bg); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; color: var(--mut); white-space: nowrap; }
 
 /* disease-centred view */
-.edge.support text { fill: var(--accent); font-weight: 600; font-size: 11px; }
 .edge.link path:not(.hit) { stroke: var(--c-related); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .edge.link text { fill: var(--c-related); font-weight: 600; }
 .legend i.line.link { border-top: 2px dashed var(--c-related); }
-.legend i.line.between, .banner i.line.between { border-top: 2px dashed var(--c-between); }
+.legend i.line.between, .banner i.line.between { border-top: 2px solid var(--c-between); }
+.legend i.line.record { border-top: 2px solid var(--mut); }
+.legend i.line.derived { border-top: 2px dotted var(--c-measurement); }
+.legend i.line.member { border-top: 2px dotted var(--accent); }
 .banner i.line.link { border-top: 2px dashed var(--c-related); }
 
 /* motif banner above the graph */
@@ -208,11 +208,12 @@ div.scroll { flex: 1; min-height: 0; overflow: auto; }
 .steps > li { counter-increment: step; position: relative; padding-left: 30px; }
 .steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%; background: var(--soft); color: var(--accent); font-weight: 700; font-size: 11px; display: grid; place-items: center; }
 .steps h5 { margin: 1px 0 4px; font-size: 13px; }
+.steps .stage { display: block; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--mut); margin-top: 2px; }
+.steps .claims .between { margin: 4px 0 2px; }
 .steps p { margin: 0 0 4px; }
 .steps .story { margin-top: 6px; }
 .sentence u, .steps u { text-decoration: none; color: var(--accent); font-weight: 600; }
 .between .sentence u { color: var(--c-between); }
-.story .rel.also { font-weight: 400; color: var(--mut); }
 .why { display: block; color: var(--mut); font-size: 11.5px; margin-top: 1px; }
 .plain.between button.link { text-align: left; border: 0; background: none; padding: 3px 0; width: 100%; text-decoration: none; color: inherit; cursor: pointer; }
 .plain.between button.link * { text-decoration: none; }
@@ -248,3 +249,4 @@ div.scroll { flex: 1; min-height: 0; overflow: auto; }
 .story .rel u { text-decoration: none; background: color-mix(in srgb, var(--accent) 12%, transparent); padding: 0 4px; border-radius: 4px; }
 .featured small:last-child { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .motifs .section { padding: 8px 12px; } .motifs .section summary { font-size: 12.5px; }
+.record h4.sub { margin: 12px 0 4px; font-size: 12.5px; }

@@ -43,7 +43,8 @@ export interface Member {
   components?: any[];
   products?: any[];
   values?: any[];
-  supporting?: string[];              // the matched relation ids behind an attribute
+  supporting?: string[];              // the matched relation ids behind an attribute (why it is a member; never an edge)
+  internal_references?: FhirRecord[]; // FHIR references between resources this member itself holds
   relation_types?: string[];
   source_fact_ids?: string[];
   mapping_status?: string | null;
@@ -52,7 +53,11 @@ export interface Member {
 }
 
 /** one relation behind a knowledge edge: native predicate direction, source, knowledge ids, mapping evidence, occurrences */
-/** one knowledge statement on an edge: its native predicate, read subject -> object as the source states it */
+/** one FHIR reference path on a recorded edge, read subject -> object as the resources state it, with every
+ *  [source resource, target resource] assertion */
+export interface FhirRecord { source: "FHIR"; path: string; subject?: string; object?: string; assertions: [string, string][] }
+
+/** one knowledge statement on an edge of runs before patient-grounded edges (never drawn) */
 export interface EdgeRecord {
   relation_id: string; direction: string; match: string; source: string; source_ids: string[]; ingredient?: string | null;
   mapping_evidence?: string[]; evidence: string[]; frequency?: string[]; occurrence_fact_ids: string[];
@@ -63,11 +68,11 @@ export interface EdgeRecord {
 export interface Edge {
   source: string;
   target: string;
-  rel: string;                // a record relation, or "knowledge_relation" (older runs: the native predicate)
+  rel: string;                // a record relation ("has_diagnosis", "fhir_reference" ...) or a structural one
   prov: Prov;
-  relation_ids?: string[];
-  relation_types?: string[];  // a knowledge edge: the distinct native predicates of its records
-  records?: EdgeRecord[];
+  relation_ids?: string[];    // older runs only: the knowledge statements of a "knowledge_relation" edge
+  relation_types?: string[];  // a recorded edge: the FHIR paths of its records
+  records?: (FhirRecord | EdgeRecord)[];
 }
 
 /** a lightweight reference from the anchor to another recorded disease: never a merge, never a member */
@@ -117,6 +122,7 @@ export interface Relation {
   reason: string;
   ingredient: string | null;
   attribute_fact_ids?: string[];
+  reciprocal_of?: string | null;   // the same source statement read from the other end
 }
 
 /** one recorded disease (an anchor): matched (one motif) or unmatched with its coverage reason */
@@ -155,11 +161,19 @@ export interface RecordItem {             // a medication or a measurement, all 
   text_values?: Record<string, number>; recorded_ranges?: { low: number | null; high: number | null; unit: string | null }[];
 }
 export interface RecordStay { stay_id: string; start: string | null; end: string | null; class: string | null; encounters: number; facts: Record<string, number> }
+/** the record's FHIR references as written (absent in runs before it was exported) */
+export interface RecordReferences {
+  by_path: { path: string; target_type: string; count: number }[];
+  between_records: { path: string; source_type: string; source: string; target_type: string; target: string; count: number }[];
+  unresolved: { resource: string; field: string; detail: string }[];
+}
+
 export interface PatientRecord {
   patient_id: string; gender: string | null; birth_date: string | null; counts: Record<string, number>;
   hds_derived_findings: number; no_stay_facts: number; stays: RecordStay[];
   conditions: RecordEvent[]; procedures: RecordEvent[]; medications: RecordItem[]; observations: RecordItem[];
   other: Record<string, number>;
+  references?: RecordReferences;
 }
 
 export interface Run {

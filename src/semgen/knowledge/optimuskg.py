@@ -15,8 +15,7 @@ What is read, per release directory:
   (``relation_assertions``), the references and the highest clinical-trial phase. The merged edge label is never
   read as a source's statement: 1,088 INDICATION edges of 3.2 carry a DrugCentral OFF_LABEL_USE assertion;
 - ``edges.parquet``: the directed ``PHE-PHE`` ``PARENT`` rows (``from`` is the parent), kept only when both ends are
-  phenotype nodes with ``HP_`` ids (the release also has 142 ``DIS-DIS`` ``PARENT`` rows that start at a ``PHE`` node);
-  and, by endpoints, any row between given nodes (``edges_between``: every label and relation, verbatim).
+  phenotype nodes with ``HP_`` ids (the release also has 142 ``DIS-DIS`` ``PARENT`` rows that start at a ``PHE`` node).
 
 ``KnowledgeSnapshot`` makes a run reproducible: every file read with its sha256 and size, the pinned HPO version
 against the versions the phenotype nodes state, and the adapter's rules; ``digest`` hashes all of it.
@@ -551,31 +550,6 @@ class OptimusKG:
                 frontier = nxt
             self._anc[phenotype] = out
         return self._anc[phenotype]
-
-    def edges_between(self, nodes: frozenset[str]) -> tuple[ContextEdge, ...]:
-        """Every ``edges.parquet`` row whose two ends are both in ``nodes``, whatever its label or relation, verbatim:
-        ``from`` -> ``to`` as the release states it, with its sources, references, assertions and flags. Generic
-        endpoint lookup (no relation is named here): what a row means is the caller's to read."""
-        if len(nodes) < 2:
-            return ()
-        if self._dir is None:
-            raise KnowledgeUnavailable("OptimusKG opened without a directory: edges.parquet unavailable")
-        ids = sorted(nodes)
-        rows = (pl.scan_parquet(self._dir / ONTOLOGY_FILE)
-                .filter(pl.col("from").is_in(ids) & pl.col("to").is_in(ids) & (pl.col("from") != pl.col("to")))
-                .select("from", "to", "label", "relation", "undirected", "properties").collect())
-        out = []
-        for a, b, label, rel, undirected, props in rows.iter_rows():
-            pr = (json.loads(props) if isinstance(props, str) else props) or {}
-            refs = pr.get("reference_ids") or pr.get("references") or pr.get("source_ids") or ()
-            detail = pr.get("interaction_description") or pr.get("mechanisms_of_action") or ()
-            out.append(ContextEdge(
-                label=label, relation=rel, source_id=a, target_id=b,
-                sources=tuple((pr.get("sources") or {}).get("direct") or ()), references=_t(refs),
-                assertions=tuple(f"{x.get('source')}:{x.get('relation')}" for x in pr.get("relation_assertions") or ()),
-                detail=(detail,) if isinstance(detail, str) else _t(detail), undirected=bool(undirected),
-                conflict=bool(pr.get("relation_conflict")), negated=bool(pr.get("qualifier_not"))))
-        return tuple(sorted(out, key=lambda e: (e.label, e.relation, e.source_id, e.target_id)))
 
     # --- enrichment context (lazy) ---------------------------------------------------------------------------
     def _context(self) -> _ContextIndex:

@@ -3,8 +3,8 @@
 // Everything comes from the run files.
 import type { GEdge, GNode } from "../graph/build";
 import { GROUPS, groupOf, predicate, shortLabel } from "../graph/build";
-import type { Coding, DiseaseLink, Derived, EdgeRecord, Member, Motif, Relation } from "../types";
-import { Reasoning, Sentence, statements, why } from "./Reasoning";
+import type { Coding, DiseaseLink, Derived, FhirRecord, Member, Motif, Relation } from "../types";
+import { Reasoning, ReferenceSentence, references } from "./Reasoning";
 import { Chip, Facts, Section, words } from "./ui";
 
 const day = (t: string | null | undefined) => (t ? t.slice(0, 10) : "no time");
@@ -23,18 +23,15 @@ export function RelationCard({ r }: { r: Relation }) {
   );
 }
 
-/** one relation behind a knowledge edge: the source's own statement, its ids and the mapping that connected the patient's concept */
-function EdgeRecordCard({ r }: { r: EdgeRecord }) {
+/** one FHIR reference path on a recorded edge or within a member: the referring resource's element and every assertion */
+function FhirCard({ r, motif }: { r: FhirRecord; motif: Motif }) {
+  const label = (id?: string) => (id ? motif.members.find((m) => m.member_id === id) : undefined);
+  const s = label(r.subject), o = label(r.object);
   return (
     <li className="relation">
-      <div>{r.relation_type && <span className="pred">{predicate(r.relation_type)}</span>} <b>{r.source}</b> <span className="muted">· {r.direction.replace(/_/g, " ")}{r.match !== "exact" && ` · ${words(r.match)}`}
-        {r.ingredient ? ` · ingredient ${r.ingredient}` : ""}</span></div>
-      {r.reciprocal_of && <div className="muted">the source's inverse row of the same statement (not a second fact)</div>}
-      <div className="muted">{r.source_ids.join(" · ")}</div>
-      {(r.frequency?.length ?? 0) > 0 && <div className="muted">frequency as stated: {r.frequency!.join(", ")}</div>}
-      {r.evidence.slice(0, 3).map((e, i) => <div key={i} className="evidence">{e}</div>)}
-      {(r.mapping_evidence?.length ?? 0) > 0 && <div className="muted">mapping: {r.mapping_evidence!.slice(0, 4).join(" · ")}</div>}
-      <div className="muted">{r.occurrence_fact_ids.length} recorded occurrence{r.occurrence_fact_ids.length === 1 ? "" : "s"}</div>
+      <div><code>{r.path}</code>{s && o && <span className="muted"> · {shortLabel(s.label ?? s.role, 40)} → {shortLabel(o.label ?? o.role, 40)}</span>}</div>
+      <div className="muted">{r.assertions.length} recorded reference{r.assertions.length === 1 ? "" : "s"}:
+        {" "}{r.assertions.slice(0, 4).map(([a, b]) => `${a} → ${b}`).join(" · ")}{r.assertions.length > 4 ? " …" : ""}</div>
     </li>
   );
 }
@@ -191,7 +188,8 @@ function NodeDetail({ node, motif, relations }: { node: GNode; motif: Motif; rel
     .map((i) => relations.get(i)).filter(Boolean) as Relation[];
   const results = node.group === "results" || node.group === "measurement";
   const ids = new Set(node.members.map((x) => x.member_id));
-  const peers = statements(motif).between.flat().filter((s) => ids.has(s.subject?.member_id ?? "") || ids.has(s.object?.member_id ?? ""));
+  const peers = references(motif).filter((r) => ids.has(r.subject?.member_id ?? "") || ids.has(r.object?.member_id ?? ""));
+  const internal = node.members.flatMap((x) => x.internal_references ?? []);
   const measured = node.group === "measurement"
     ? motif.edges.filter((e) => e.rel === "interpreted_as" && node.members.some((x) => x.member_id === e.target))
         .map((e) => motif.members.find((x) => x.member_id === e.source)!).filter(Boolean)
@@ -230,11 +228,17 @@ function NodeDetail({ node, motif, relations }: { node: GNode; motif: Motif; rel
         </Section>
       )}
       {peers.length > 0 && (
-        <Section title="Related to other members" count={peers.length} open>
-          <ul className="plain">{peers.slice(0, 25).map((s) => (
-            <li key={s.record.relation_id} className="relation"><Sentence s={s} motif={motif} />
-              {why(s.record) && <div className="evidence">{why(s.record)}</div>}</li>))}</ul>
-          <p className="note">Knowledge about the two concepts: a connection within the motif, not an event recorded for the patient.</p>
+        <Section title="Recorded links to other members" count={peers.length} open>
+          <ul className="plain">{peers.slice(0, 25).map((r, i) => (
+            <li key={i} className="relation"><ReferenceSentence r={r} motif={motif} /></li>))}</ul>
+          <p className="note">FHIR references the patient's own resources state between the two records.</p>
+        </Section>
+      )}
+      {internal.length > 0 && (
+        <Section title="Recorded links within this member" count={internal.reduce((n, r) => n + r.assertions.length, 0)}>
+          <ul className="plain">{internal.map((r, i) => <FhirCard key={i} r={r} motif={motif} />)}</ul>
+          <p className="note">References between the resources this member gathers (an administration and its order of the same
+            medication): provenance of the member, not a link to another one.</p>
         </Section>
       )}
     </div>
@@ -251,8 +255,9 @@ export function MotifSummary({ motif, related, relations, onPick }: {
     <div>
       <div className="kicker">Motif</div>
       <h3>{motif.disease_label}</h3>
-      <p className="note">Recorded for {motif.patient_id}; knowledge statements tie it to {count("attribute")} of the
-        patient's own recorded concept{count("attribute") === 1 ? "" : "s"}. Read the steps top to bottom; click a line to find it in the graph.</p>
+      <p className="note">Recorded for {motif.patient_id}; knowledge statements make {count("attribute")} of the
+        patient's own recorded concept{count("attribute") === 1 ? "" : "s"} members. The graph shows only what the record links.
+        Read the steps top to bottom; click a line to find it in the graph.</p>
       <Section title="How this motif was built" open>
         <Reasoning motif={motif} related={related} onPick={onPick} />
       </Section>
@@ -261,7 +266,8 @@ export function MotifSummary({ motif, related, relations, onPick }: {
         ["Concept", motif.disease_key.replace(/^(KG|UMLS|CODE):/, "$1 ")],
         ["Diagnosis records", count("diagnosis")],
         ["Patient attributes", count("attribute")],
-        ["Relations", motif.relation_types.map(words).join(", ")],
+        ["Membership evidence", motif.relation_types.map(words).join(", ")],
+        ["Recorded links between members", motif.edges.filter((e) => e.rel === "fhir_reference").length],
       ]} />
       <p className="hint">Click a node or an arrow to see its evidence. Drag to move, scroll to zoom.</p>
       <Section title="Other recorded diseases referenced (never merged)" count={links.length}>
@@ -295,27 +301,25 @@ function InspectorBody({ node, edge, motif, relations, related, onPick }: {
   if (node) return <NodeDetail node={node} motif={motif} relations={relations} />;
   if (edge) {
     const rels = [...new Set(edge.relationIds)].map((i) => relations.get(i)).filter(Boolean) as Relation[];
-    const records = motif.edges.filter((e) => (e.relation_ids ?? []).some((i) => edge.relationIds.includes(i))).flatMap((e) => e.records ?? []);
-    const seen = new Set<string>();
-    const unique = records.filter((r) => !seen.has(r.relation_id) && seen.add(r.relation_id));
-    const said = statements(motif).between.concat([...statements(motif).toAnchor.values()]).flat()
-      .filter((s) => edge.relationIds.includes(s.record.relation_id));
+    const records = edge.records ?? [];
     return (
       <div>
-        <div className="kicker">{edge.kind === "support" ? "Knowledge relationship · ties a member to the disease"
-          : edge.kind === "between" ? "Knowledge relationship between two members · a connection, not membership"
-          : edge.kind === "link" ? "Disease reference (not a merge)" : "Record link"}</div>
+        <div className="kicker">{edge.kind === "between" ? "Recorded FHIR reference between two members"
+          : edge.kind === "record" ? "Recorded FHIR reference to the patient"
+          : edge.kind === "derived" ? "SemGen structural link (not a recorded relationship)"
+          : edge.kind === "member" ? "Member of this disease's motif"
+          : "Disease reference (not a merge)"}</div>
         {edge.ends ? <h3>{shortLabel(edge.ends[0], 80)} <span className="pred">{edge.label}</span> {shortLabel(edge.ends[1], 80)}</h3> : <h3>{edge.label}</h3>}
-        {said.length > 0 && (
-          <ul className="plain said">{said.map((s) => <li key={s.record.relation_id}><Sentence s={s} motif={motif} />
-            {edge.kind === "support" && <small className="muted"> · {s.membership ? "why it is in the motif" : "also known, not why it is here"}</small>}</li>)}</ul>
+        {records.length > 0 && <ul className="plain">{records.slice(0, 25).map((r, i) => <FhirCard key={i} r={r} motif={motif} />)}</ul>}
+        {(edge.kind === "between" || edge.kind === "record") &&
+          <p className="note">As the patient's resources state it: the referring resource's element, never inferred from shared codes, encounters or times.</p>}
+        {edge.kind === "derived" && <p className="note">Concept resolution, normative bucketing or the provider's interpretation of a value: how SemGen represents the record, not a link the record states.</p>}
+        {rels.length > 0 && (
+          <Section title="Why it is in the motif" count={rels.length} open>
+            <ul className="plain">{rels.slice(0, 25).map((r) => <RelationCard key={r.relation_id} r={r} />)}</ul>
+            <p className="note">General biomedical knowledge about the two concepts: why the record is a member, not a link recorded for the patient.</p>
+          </Section>
         )}
-        {unique.some((r) => r.relation_type === "SYNERGISTIC_INTERACTION") &&
-          <p className="note">OptimusKG names DrugBank's drug–drug interaction rows <code>SYNERGISTIC_INTERACTION</code>; DrugBank's own sentence (below) says what the interaction is. It is a known risk of taking both, not an event recorded for this patient.</p>}
-        {unique.length > 0 ? <ul className="plain">{unique.slice(0, 25).map((r) => <EdgeRecordCard key={r.relation_id} r={r} />)}</ul>
-          : rels.length ? <ul className="plain">{rels.slice(0, 25).map((r) => <RelationCard key={r.relation_id} r={r} />)}</ul> : null}
-        {!rels.length && !unique.length && <p className="note">A structural link of the record.</p>}
-        {(rels.length > 0 || unique.length > 0) && <p className="note">A knowledge relationship between two recorded concepts, as the source states it: a general biomedical relationship, not a statement about this patient.</p>}
       </div>
     );
   }

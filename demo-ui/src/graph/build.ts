@@ -1,7 +1,8 @@
 // A motif (or a patient's motifs) as a drawable graph. Nodes are the run's members (all recorded or derived from the
-// record); edges are the record's own structure and the matched knowledge relationships, each with its native predicate.
+// record); edges are the patient's recorded FHIR references and SemGen's structural links. Knowledge decides membership
+// and is explained in the panels, never drawn as an edge (a "knowledge_relation" edge of an older run is not drawn).
 // The only presentation step is that a measurement label's many observations can be shown as one "n results" node.
-import type { DiseaseLink, Edge, Member, Motif } from "../types";
+import type { DiseaseLink, Edge, FhirRecord, Member, Motif } from "../types";
 
 export type Group =
   | "patient" | "diagnosis" | "disease" | "related_disease" | "medication" | "measurement" | "phenotype" | "procedure"
@@ -19,9 +20,10 @@ export const GROUPS: Record<Group, { label: string; color: string }> = {
   results: { label: "Observation results", color: "var(--c-results)" },
 };
 
-// support: a knowledge statement that ties an attribute to the anchor (membership); between: a knowledge statement between
-// two members already selected (connectivity, never membership)
-export type EdgeKind = "record" | "derived" | "support" | "between" | "link";
+// record: a recorded reference to the patient; between: a recorded FHIR reference between two members; derived: SemGen's
+// structural links (bucketing, interpretation, concept resolution); link: a disease reference; member: the patient view's
+// "attribute is in this motif" (membership, no predicate drawn)
+export type EdgeKind = "record" | "derived" | "between" | "link" | "member";
 
 export interface GNode {
   id: string;
@@ -37,7 +39,8 @@ export interface GEdge {
   id: string; source: string; target: string; kind: EdgeKind; label: string; relationIds: string[];
   directed?: boolean;             // drawn with an arrow in the native direction
   ends?: [string, string];        // the labels of its two ends, for a plain statement
-  also?: string[];                // on a member-disease edge: inferred predicates that did not decide membership
+  paths?: string[];               // a recorded edge: its FHIR reference paths
+  records?: FhirRecord[];         // ... and each path's recorded references
 }
 export interface Graph { nodes: GNode[]; edges: GEdge[] }
 
@@ -52,6 +55,9 @@ export function groupOf(m: Member): Group {
   return "phenotype";
 }
 
+/** a FHIR path in plain words: "MedicationDispense.authorizingPrescription" -> "authorizing prescription" */
+export const fhirName = (path: string) => (path.split(".").pop() ?? path).replace(/\(.*\)$/, "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+
 /** a native predicate in plain words: "SNOMED_interprets" -> "interprets", "MEDRT_may_be_treated_by" -> "may be treated by" */
 export const predicate = (rel: string) => rel.replace(/^(SNOMED|MEDRT|HPO)_/, "").replace(/^[A-Z]{3}-[A-Z]{3}_/, "").replace(/_/g, " ").toLowerCase();
 
@@ -60,16 +66,16 @@ export const shortLabel = (s: string, n = 34) => {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 
-export function edgeKind(e: Edge): EdgeKind {
-  if (e.relation_ids?.length) return "support";
-  return e.prov === "derived" ? "derived" : "record";
+export function edgeKind(e: Edge): EdgeKind | null {
+  if (e.rel === "knowledge_relation" || e.relation_ids?.length) return null;     // knowledge: never an edge
+  if (e.rel === "fhir_reference") return "between";
+  return e.prov === "asserted" ? "record" : "derived";
 }
 
 export interface Options {
   results: "grouped" | "all" | "hidden";
   patientLinks: boolean;          // draw patient -> every attribute record edge
   hidden: Set<Group>;
-  memberLinks?: boolean;          // draw the knowledge statements between two members (default: on)
 }
 
 const nameOf = predicate;
@@ -126,38 +132,30 @@ export function motifGraph(motif: Motif, opts: Options): Graph {
     }
   }
 
-  const supporting = new Set(members.flatMap((m) => m.supporting ?? []));
   const out = new Map<string, GEdge>();
   for (const e of edges) {
     const source = alias.get(e.source), target = alias.get(e.target);
-    if (!source || !target || source === target) continue;
-    const roles = [byId.get(e.source)?.role, byId.get(e.target)?.role];
-    const kind: EdgeKind = edgeKind(e) === "support" && roles.every((r) => r === "attribute") ? "between" : edgeKind(e);
-    if (kind === "between" && opts.memberLinks === false) continue;
+    const kind = edgeKind(e);
+    if (!kind || !source || !target || source === target) continue;
     const attributeEdge = byId.get(e.source)?.role === "patient" && ["attribute", "observation"].includes(byId.get(e.target)?.role ?? "");
     if (attributeEdge && !opts.patientLinks) continue;
-    // one drawn edge per vertex pair; a knowledge edge lists every native predicate it holds and points from subject
-    // to object only when all its statements read the same way
-    const support = kind === "support" || kind === "between";
-    const subjects = new Set((e.records ?? []).map((r) => (r.subject ? alias.get(r.subject) : undefined) ?? source));
-    const [s, t] = support && subjects.size === 1 && [...subjects][0] === target ? [target, source] : [source, target];
-    const id = support ? `${[s, t].sort().join("|")}|${kind}` : `${s}|${t}|${kind}`;
-    // a member-disease edge names what decided membership; other (inferred) statements on it are listed apart
-    // (an edge with no membership record, as in runs before ``supporting``, is labelled as a whole)
-    const split = kind === "support" && (e.records ?? []).some((r) => supporting.has(r.relation_id));
-    const inferred = split ? (e.records ?? []).filter((r) => !supporting.has(r.relation_id)) : [];
-    const also = opts.memberLinks === false ? [] : [...new Set(inferred.map((r) => nameOf(r.relation_type ?? e.rel)))];
-    const decided = split
-      ? [...new Set((e.records ?? []).filter((r) => supporting.has(r.relation_id)).map((r) => r.relation_type ?? e.rel))] : null;
-    const labels = support ? (decided ?? (e.relation_types?.length ? e.relation_types : [e.rel])).map(nameOf) : [e.rel.replace(/_/g, " ")];
+    // one drawn edge per vertex pair; a FHIR reference points from the referring resource to the one it references
+    // when all its paths read the same way
+    const records = ((e.records ?? []) as FhirRecord[]).filter((r) => r.source === "FHIR");
+    const paths = [...new Set(records.map((r) => r.path).filter((p): p is string => !!p))];
+    const between = kind === "between";
+    const subjects = new Set(records.map((r) => (r.subject ? alias.get(r.subject) : undefined) ?? source));
+    const [s, t] = between && subjects.size === 1 && [...subjects][0] === target ? [target, source] : [source, target];
+    const id = between ? `${[s, t].sort().join("|")}|${kind}` : `${s}|${t}|${kind}`;
+    const labels = between ? paths.map(fhirName) : [e.rel.replace(/_/g, " ")];
     const seen = out.get(id);
     if (seen) {
       for (const label of labels) if (!seen.label.split(", ").includes(label)) seen.label += `, ${label}`;
-      if (support && (seen.source !== s || subjects.size > 1)) seen.directed = false;
-      seen.relationIds.push(...(e.relation_ids ?? []));
-      if (also.length) seen.also = [...new Set([...(seen.also ?? []), ...also])];
-    } else out.set(id, { id, source: s, target: t, kind, label: labels.join(", "), relationIds: [...(e.relation_ids ?? [])],
-                         directed: support && subjects.size <= 1, ...(also.length ? { also } : {}) });
+      if (between && (seen.source !== s || subjects.size > 1)) seen.directed = false;
+      seen.paths = [...new Set([...(seen.paths ?? []), ...paths])];
+      seen.records = [...(seen.records ?? []), ...records];
+    } else out.set(id, { id, source: s, target: t, kind, label: labels.join(", "), relationIds: [],
+                         directed: between && subjects.size <= 1, ...(paths.length ? { paths, records } : {}) });
   }
 
   // diseases the anchor references (is a / due to / associated with / parent): beside the motif, never members
@@ -222,8 +220,9 @@ export function patientGraph(patient: string, motifs: Motif[]): Graph {
       const node = nodes.get(id) ?? { id, label: a.label ?? a.concept ?? "", group: groupOf(a), ring: 2, members: [] };
       node.members.push(a);
       nodes.set(id, node);
-      edges.set(`${d}|${id}`, { id: `${d}|${id}`, source: d, target: id, kind: "support",
-                               label: (a.relation_types ?? []).map(nameOf).join(", "), relationIds: a.supporting ?? [] });
+      // membership: the attribute is in this disease's motif (why: in the panels, never a drawn predicate)
+      edges.set(`${d}|${id}`, { id: `${d}|${id}`, source: d, target: id, kind: "member", label: "in motif",
+                               relationIds: a.supporting ?? [] });
     }
   }
   for (const n of nodes.values()) {

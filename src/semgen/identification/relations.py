@@ -23,8 +23,7 @@ disease-       SNOMED CT ``is_a`` / ``due to`` / ``associated with`` and Optimus
 disease        recorded diseases: lightweight references only (no merging, no attribute transfer, no ordering)
 =============  ================================================================================================
 
-``member_relations`` reads, by endpoints and not by relation type, the direct statements between two members already
-selected (construction adds them as edges only). A broader disease node (``kg_broader``) is never an identity, so nothing known about it is read as knowledge about the
+Relation records decide membership only; construction never draws them as motif edges. A broader disease node (``kg_broader``) is never an identity, so nothing known about it is read as knowledge about the
 recorded disease. Every record is ``matched`` or, when knowledge exists that does not support the match, unmatched
 with a concise ``reason`` (coverage information, never a verdict on the patient). A medication attribute is one
 recorded **product** (the record's own medication codes) with every occurrence; each relation names the ingredient
@@ -598,98 +597,3 @@ def relations_for(anchor: Anchor, a: Attributes, src: Sources) -> list[RelationR
         for r in extract(anchor, a, src):
             seen.setdefault(r.relation_id, r)
     return sorted(seen.values(), key=lambda r: (r.attribute_kind, r.attribute_key, r.relation_type, r.relation_id))
-
-
-# --- between members already selected (edges only) -------------------------------------------------------------------
-@dataclass(frozen=True)
-class MemberConcepts:
-    """The verified concepts one motif member stands for: its accepted KG nodes, its SNOMED CT codes eligible for
-    reasoning and the single UMLS concept of each."""
-
-    kg: frozenset[str] = frozenset()
-    snomed: frozenset[str] = frozenset()
-    cuis: frozenset[str] = frozenset()
-
-
-def _attribute_name(src: Sources, attr: str) -> str:
-    """A SNOMED CT attribute as a predicate name, from its own FSN ("Due to (attribute)" -> "due_to")."""
-    fsn = src.hierarchy.fsn(attr) if src.hierarchy is not None else None
-    if not fsn:
-        return attr
-    return re.sub(r"[^a-z0-9]+", "_", re.sub(r"\s*\([^()]*\)\s*$", "", fsn).lower()).strip("_") or attr
-
-
-def member_relations(members: dict[str, MemberConcepts], src: Sources) -> list[dict]:
-    """Direct knowledge statements between two members of one motif, read by their endpoints and not by relation type.
-    Each one is a statement whose subject is a concept of one member and whose object is a concept of another:
-
-    * every OptimusKG ``edges.parquet`` row (``OptimusKG.edges_between``), whatever its label and relation;
-    * every SNOMED CT inferred defining relationship (``ConceptModel.defining``) and inferred is-a;
-    * every UMLS MED-RT relationship (MRREL states the relationship of CUI2 to CUI1).
-
-    Each keeps its native predicate (an OptimusKG row's ``relation``, as the membership records name it), the source's direction (``subject`` -> ``object``), its source row and evidence.
-    Only source-level safeguards apply: a row whose sources conflict, or that is negated, states nothing. A statement
-    within one member (two ingredients of one product) is not between members. The anchor may be one of ``members``
-    (by its verified identities); its policy-governed matches above stay what establishes membership. Nothing is traversed, ranked or scored, no vertex is added, and
-    a statement is concept-level knowledge, never a claim about this patient. ``reciprocal_of`` marks the same
-    statement read from the other end (the same relation, or a MED-RT inverse the policy declares, with subject and
-    object swapped). Standardizing a predicate is left to downstream canonicalization."""
-    def owners(field: str) -> dict[str, list[str]]:
-        out: dict[str, list[str]] = {}
-        for m, c in sorted(members.items()):
-            for x in sorted(getattr(c, field)):
-                out.setdefault(x, []).append(m)
-        return out
-
-    found: list[dict] = []
-
-    def add(own: dict[str, list[str]], rtype: str, s: str, o: str, source: str, sid: str, ev: str,
-            match: str = "exact", undirected: bool = False) -> None:
-        for sm in own[s]:
-            for om in own[o]:
-                if sm != om:
-                    found.append({"relation_id": _rid(sm, om, rtype, sid), "relation_type": rtype, "subject": sm,
-                                  "object": om, "subject_concept": s, "object_concept": o, "match": match,
-                                  "source": source, "source_ids": [sid], "evidence": [ev], "undirected": undirected})
-    own = owners("kg")
-    if src.kg is not None and len(own) > 1:
-        for e in src.kg.edges_between(frozenset(own)):
-            if e.conflict or e.negated:
-                continue
-            add(own, e.relation, e.source_id, e.target_id, "OptimusKG",
-                f"optimuskg:{e.label}:{e.source_id}->{e.target_id}:{e.relation}",
-                f"OptimusKG {e.label} {e.relation}: {e.source_id} -> {e.target_id}; sources "
-                f"{', '.join(e.sources) or 'none'}; assertions {', '.join(e.assertions) or 'none'}; references "
-                f"{', '.join(e.references[:5]) or 'none'}{'; ' + e.detail[0] if e.detail and e.detail[0] else ''}",
-                undirected=e.undirected)
-    own = owners("snomed")
-    if src.concept_model is not None and src.hierarchy is not None and len(own) > 1:
-        for c in sorted(own):
-            for t, v, g in src.concept_model.defining(c):
-                if v in own and v != c:
-                    name = _attribute_name(src, t)
-                    add(own, f"SNOMED_{name}", c, v, "SNOMED CT", f"{c} {t} {v}",
-                        f"SNOMED CT: {_fsn(src, c)} --{name}--> {_fsn(src, v)} (group {g}; definition of the "
-                        "concepts, not a statement about this patient)")
-            for p in sorted(src.hierarchy.ancestors(c) & own.keys()):
-                add(own, "SNOMED_is_a", c, p, "SNOMED CT", f"{c} is_a {p}",
-                    f"SNOMED CT: {_fsn(src, c)} is a {_fsn(src, p)} (inferred hierarchy)", match="inferred_is_a")
-    own = owners("cuis")
-    if src.umls is not None and len(own) > 1:
-        for c1 in sorted(own):
-            for c2 in sorted(own):
-                for rela in sorted(src.umls.medrt(c1, c2)) if c1 != c2 else ():
-                    add(own, f"MEDRT_{rela}", c2, c1, "UMLS MED-RT", f"mrrel:{c1}->{c2}:{rela}",
-                        f"MED-RT: {c2} {rela} {c1} (curated VA knowledge about the concepts)")
-    inverse_of = _medrt_inverses(src)
-    key = {(r["source"], r["relation_type"], r["subject"], r["object"], r["subject_concept"], r["object_concept"]): r
-           for r in found}
-    for r in found:
-        for rt in (r["relation_type"], inverse_of.get(r["relation_type"])):
-            mirror = key.get((r["source"], rt, r["object"], r["subject"], r["object_concept"], r["subject_concept"]))
-            if mirror is not None and mirror is not r:
-                r["reciprocal_of"] = mirror["relation_id"]
-                break
-        else:
-            r["reciprocal_of"] = None
-    return sorted({r["relation_id"]: r for r in found}.values(), key=lambda r: r["relation_id"])

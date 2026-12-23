@@ -145,3 +145,8 @@ def test_record_view_states_the_original_record_only(fhir):
     labs = {o["label"]: o for o in r["observations"]}
     assert sum(o["events"] for o in r["observations"]) == r["counts"]["observation"]      # grouped, none dropped
     assert [(o["units"], o["min"], o["max"]) for o in labs.values()] == [(["mg/dL"], 90.0, 300.0)]
+    refs = r["references"]                                                       # the record's own FHIR references
+    paths = {(x["path"], x["target_type"]): x["count"] for x in refs["by_path"]}
+    assert paths[("Condition.subject", "Patient")] == r["counts"]["condition"]
+    assert paths[("Encounter.partOf", "Encounter")] == 1
+    assert refs["between_records"] == [] and refs["unresolved"] == []

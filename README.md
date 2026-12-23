@@ -189,7 +189,7 @@ Four stages; the full method is in [`docs/motif-pipeline.md`](docs/motif-pipelin
 | 1 | Patient graph preparation | `ingestion`, `bucketing` | The HDS coded build (verified against `SHA256SUMS.txt`) → one longitudinal `Record` per patient: original, HDS and derived codes kept apart. Normative bucketing is a numerical abstraction only: below / within / above the applicable reference interval, original observation preserved; it creates no concept. |
 | 2 | Concept resolution | `terminology` | Condition class, disease / phenotype / ingredient resolution with independent mapping verification. Only `exact` and `equivalent` disease mappings are identities; a broader knowledge-graph node is kept as metadata and never matched. |
 | 3 | Motif identification | `identification` | Every recorded disease is an anchor. For each anchor, the patient's other recorded concepts are matched through eligible relationships (table below); each relation record is `matched` or unsupported with a reason. |
-| 4 | Motif construction | `construction` | One motif per anchor with at least one matched attribute: patient, diagnoses, anchor concept, matched attributes with their observations and buckets, and edges that keep the native predicate, direction, source, knowledge ids, mapping evidence and occurrences. `motif_id` = hash(patient, anchor key, definition version). |
+| 4 | Motif construction | `construction` | One motif per anchor with at least one matched attribute: patient, diagnoses, anchor concept, matched attributes with their observations and buckets. Membership evidence (`supporting`, `relations.jsonl`) is never an edge: edges are the patient's own FHIR references between the members' resources (path, direction, every assertion; one edge per pair) and SemGen's structural links (`resolves_to`, `bucketed_as`, `interpreted_as`). `motif_id` = hash(patient, anchor key, definition version). |
 
 Eligible relationships (`src/semgen/resources/motif_policy.json`, sha256 in every run header):
 
@@ -202,7 +202,8 @@ Eligible relationships (`src/semgen/resources/motif_policy.json`, sha256 in ever
 | Disease–disease | SNOMED CT `is a` / `due to` / `associated with`; OptimusKG `DIS-DIS` `PARENT` | between two recorded diseases | never merged and never a member: a lightweight `disease_links` reference |
 
 Not part of the method: qualification, grouping, enrichment, retention or reduced projection, broader-parent support,
-established-use and off-label admission, drug–phenotype membership, drug–drug interactions, encounter context.
+established-use and off-label admission, drug–phenotype membership, knowledge statements as edges (drug–drug interactions,
+inferred relationships between members), shared-encounter or temporal links, encounter context.
 
 Then `reporting.report.summary` (every count names its unit) and `reporting.export` (deterministic files). Execution flow and module responsibilities, with diagrams: [`docs/architecture.md`](docs/architecture.md).
 

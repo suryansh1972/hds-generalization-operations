@@ -4,6 +4,10 @@ const m = (member_id: string, role: string, kind: string, label: string, extra: 
 });
 const e = (source: string, target: string, rel: string, relation_ids: string[] = [], extra: object = {}) =>
   ({ source, target, rel, prov: "context", relation_ids, ...extra });
+// a recorded edge: the FHIR reference path(s) the resources state, subject -> object
+const fhir = (source: string, target: string, rel: string, path: string, subject: string, object: string, refs: [string, string][]) =>
+  e(source, target, rel, [], { prov: "asserted", relation_types: [path],
+    records: [{ source: "FHIR", path, subject, object, assertions: refs }] });
 
 const obs = (i: number) => m(`o${i}`, "observation", "Observation", "Platelet Count", {
   concept: "lab|plt", values: [{ value: 90 + i, unit: "K/uL", time: `2100-01-0${i}`, range_low: 150, range_high: 400, bucket: "below_reference_interval" }],
@@ -27,16 +31,19 @@ export const motif = {
         dose_changes: [{ unit: "mg", from: 5, to: 10, from_time: "2100-01-01", to_time: "2100-01-02" }] }], products: [{ codes: ["x|1"], text: "Synthdrug 5 mg", events: 1 }],
       source_fact_ids: ["f"],
       values: [{ fact_id: "f", time: "2100-01-01", resource_type: "MedicationRequest", dose: 5, dose_unit: "mg", route: "PO" }] }),
-    m("lab", "attribute", "measurement_phenotype", "Low platelets", { supporting: ["r4"], relation_types: ["SNOMED_interprets"] }),
+    m("med2", "attribute", "medication", "Synthdrug hydrochloride", { supporting: ["r6"], relation_types: ["MEDRT_may_treat"],
+      source_fact_ids: ["MedicationRequest/q1"] }),
+    m("lab", "attribute", "measurement_phenotype", "Low platelets", { prov: "derived", supporting: ["r4"], relation_types: ["SNOMED_interprets"] }),
     obs(1), obs(2),
   ],
   edges: [
-    e("p", "dx", "has_diagnosis"), e("dx", "d", "resolves_to"),
-    e("med", "d", "INDICATION", ["r1"], { records: [{ relation_id: "r1", direction: "drug->disease", match: "exact", source: "OptimusKG",
-      source_ids: ["DRG-DIS:a->D1"], ingredient: "1", mapping_evidence: ["exact xref"], evidence: ["synthetic evidence"], frequency: [],
-      occurrence_fact_ids: ["f"] }] }),
-    e("p", "med", "has_medication_record"), e("p", "o1", "has_observation"), e("p", "o2", "has_observation"),
-    e("o1", "lab", "interpreted_as"), e("o2", "lab", "interpreted_as"), e("d", "lab", "SNOMED_interprets", ["r4"]),
+    fhir("p", "dx", "has_diagnosis", "Condition.subject", "dx", "p", [["Condition/c1", "Patient/SYN-1"]]), e("dx", "d", "resolves_to"),
+    fhir("p", "med", "has_medication_record", "MedicationAdministration.subject", "med", "p", [["MedicationAdministration/a1", "Patient/SYN-1"]]),
+    fhir("p", "med2", "has_medication_record", "MedicationRequest.subject", "med2", "p", [["MedicationRequest/q1", "Patient/SYN-1"]]),
+    fhir("med", "med2", "fhir_reference", "MedicationAdministration.request", "med", "med2", [["MedicationAdministration/a1", "MedicationRequest/q1"]]),
+    fhir("p", "o1", "has_observation", "Observation.subject", "o1", "p", [["Observation/o1", "Patient/SYN-1"]]),
+    fhir("p", "o2", "has_observation", "Observation.subject", "o2", "p", [["Observation/o2", "Patient/SYN-1"]]),
+    { ...e("o1", "lab", "interpreted_as"), prov: "derived" }, { ...e("o2", "lab", "interpreted_as"), prov: "derived" },
   ],
 };
 
@@ -44,6 +51,11 @@ export const relation = {
   relation_id: "r1", patient_id: "SYN-1", disease_key: "KG:D1", attribute_kind: "medication", attribute_key: "med",
   relation_type: "INDICATION", direction: "drug->disease", match: "exact", source: "OptimusKG", source_ids: ["DRG-DIS:a->D1"],
   matched: true, evidence: ["synthetic evidence"], reason: "", ingredient: "1",
+};
+
+export const medrtRelation = {
+  ...relation, relation_id: "r6", attribute_key: "med2", relation_type: "MEDRT_may_treat", source: "UMLS MED-RT",
+  source_ids: ["mrrel:a->b:may_treat"], evidence: ["MED-RT: synthdrug hydrochloride may_treat synthetic disease"], ingredient: "2",
 };
 
 export const unsupportedRelation = {
@@ -57,7 +69,7 @@ export const dueToRelation = {
 
 export const files = [
   { name: "motifs.jsonl", text: JSON.stringify(motif) + "\n" },
-  { name: "relations.jsonl", text: [relation, unsupportedRelation, dueToRelation].map((x) => JSON.stringify(x)).join("\n") },
+  { name: "relations.jsonl", text: [relation, medrtRelation, unsupportedRelation, dueToRelation].map((x) => JSON.stringify(x)).join("\n") },
   { name: "derived_facts.jsonl", text: JSON.stringify({ derived_id: "derived/SYN-1#1", patient_id: "SYN-1", kind: "given on more than one day",
     concept: "words:abc", status: "source_unavailable", reason: "no resource", words_only: true, days: 0, first_time: null, last_time: null,
     dose_changes: [], supporting_fact_ids: [] }) },
@@ -88,5 +100,11 @@ export const patientRecord = {
   observations: [{ label: "Platelet Count", codes: [], category: ["laboratory"], events: 2, first_time: "2100-01-01T09:00:00", last_time: "2100-01-02T09:00:00",
     stay_ids: ["s1"], resource_types: ["Observation"], numeric_events: 2, units: ["K/uL"], min: 91, max: 92, last_value: "92 K/uL", text_values: {},
     recorded_ranges: [{ low: 150, high: 400, unit: "K/uL" }] }],
+  references: {
+    by_path: [{ path: "Observation.subject", target_type: "Patient", count: 2 }, { path: "MedicationAdministration.request", target_type: "MedicationRequest", count: 1 }],
+    between_records: [{ path: "MedicationAdministration.request", source_type: "MedicationAdministration", source: "Synthdrug",
+      target_type: "MedicationRequest", target: "Synthdrug hydrochloride", count: 1 }],
+    unresolved: [],
+  },
 };
 export const filesWithRecord = [...files, { name: "patient_records.jsonl", text: JSON.stringify(patientRecord) }];

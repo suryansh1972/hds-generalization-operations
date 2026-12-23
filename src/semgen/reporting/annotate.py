@@ -1,6 +1,7 @@
 """Annotated export of a construct run: every motif item marked with its source (patient record, derived reading,
 terminology identity), whether it is an addition to the patient record, the stage that added it, and why it is in the
-motif (the knowledge relationship, with its native predicate and knowledge ids).
+motif (the matched knowledge relationships of its ``supporting``, with their native predicate and knowledge ids; never
+an edge). Links are the motif's edges: recorded FHIR references (with their paths) and SemGen's structural links.
 
 Reads only the run's files (`motifs.jsonl`, `relations.jsonl`); writes `motifs_annotated.jsonl`, `motif_items.tsv`,
 `motif_links.tsv`, `summary.json` and `readable/<patient>.md`. Restricted data in, restricted data out.
@@ -45,12 +46,13 @@ def origin(m):
 
 
 def edge_source(e, relations):
-    if e["relation_ids"]:
+    if e["relation_ids"]:   # runs before patient-grounded edges: a knowledge edge
         rs = [relations[i] for i in e["relation_ids"] if i in relations]
         return (" + ".join(sorted({r["source"] for r in rs})) or "relation",
                 "; ".join(f"{r['relation_type']} [{', '.join(r['source_ids'])}] {'matched' if r['matched'] else 'unmatched'}" for r in rs))
     if e["prov"] == "asserted":
-        return ("patient_record", "FHIR reference between the resources")
+        paths = sorted({r["path"] for r in e.get("records") or () if r.get("path")})
+        return ("patient_record", "FHIR reference: " + ", ".join(paths) if paths else "FHIR reference between the resources")
     if e["prov"] == "derived":
         return ("derived_from_patient_record", "bucketing / interpretation of the patient's values")
     if e["rel"] == "resolves_to":
@@ -92,10 +94,14 @@ def annotate_run(run: Path, out: Path) -> dict:
         labels = {x["member_id"]: x["label"] for x in m["members"]}
         why = defaultdict(list)
         links = []
+        for x in m["members"]:   # why a member is in the motif: the knowledge that matched it (never an edge)
+            for i in x.get("supporting") or ():
+                if (r := relations.get(i)) is not None:
+                    why[x["member_id"]].append(f"{r['relation_type']} ({r['direction']}) with {title} [{r['source']}]")
         for e in m["edges"]:
             src, detail = edge_source(e, relations)
             for end, other in (("target", "source"), ("source", "target")):
-                if e["prov"] != "asserted" or e["relation_ids"]:
+                if e["prov"] != "asserted":
                     why[e[end]].append(f"{e['rel']} with {labels.get(e[other], e[other])} [{src}]")
             link = {"from_member": e["source"], "from_label": labels.get(e["source"], ""), "to_member": e["target"],
                     "to_label": labels.get(e["target"], ""), "relation": e["rel"], "prov": e["prov"], "source": src,
