@@ -1,0 +1,54 @@
+{
+  "config_id": "semgen2-stage5-evidence",
+  "version": "1.0.0",
+  "ht_fallback_policy": {
+    "value": "corroborated_only",
+    "rule": "a canonical identity assigned through an ICD hierarchical term (HT) stays exact only when its CUI also contains an unsuppressed ICD9CM PT or SNOMEDCT_US FN/PT atom (independent synonymy); otherwise the source identity is retained",
+    "provenance": "engineering policy over UMLS 2026AB MRCONSO; requires review"
+  },
+  "mapping_admissibility": {
+    "admit_exact_identity": true,
+    "admit_ingredient_level": true,
+    "admit_broader": false,
+    "admit_narrower": false,
+    "multiple_exact_nodes_of_one_type": "ambiguous (no node of that type admitted)",
+    "exact_nodes_of_different_types": "each type admitted (DIS and PHE asserting the same CUI)",
+    "one_ingredient_several_drug_nodes": "ambiguous: the whole medication identity is not admitted",
+    "provenance": "engineering policy; spec 2.2 'exact mappings only for equivalence', Stage 5 prompt section 3.2"
+  },
+  "path_search": {
+    "max_path_length": {"value": 2, "provenance": "engineering; K-Paths default max_length=3 is an upper reference; every admissible template in relation_registry_v1 has length <= 2"},
+    "max_paths_per_pair": {"value": 10, "provenance": "K-Paths default max_paths=10"},
+    "hub_max_children": {"value": 25, "sensitivity": [10, 25, 50, 100], "provenance": "engineering: an intermediate ontology class with more direct children than this is a generic grouping class and is not traversable; requires review"},
+    "max_bridge_expansions_per_node": {"value": 20000, "provenance": "engineering computation budget per start node and family; exceeding it marks bridged search from that node incomplete"},
+    "intermediate_node_types": ["DIS", "PHE"]
+  },
+  "edge_reliability": {
+    "mode": "structural",
+    "value": 1.0,
+    "note": "OptimusKG 3.2 carries no calibrated reliability for the admitted relations (DrugCentral / Open Targets indications: sources, trial phase; HPO annotations: evidence code, frequency). w(e) = 1 for every admitted edge: an explicitly unweighted structural baseline, not a validated evidence weight. Original evidence fields are preserved per edge."
+  },
+  "rho": {"value": 0.5, "sensitivity": [0.25, 0.5, 1.0], "provenance": "spec Eq. 17 requires 0 < rho <= 1, value not given; engineering: one subsumption bridge halves the path score"},
+  "tau_E": {"value": 0.5, "sensitivity": [0.25, 0.5, 1.0], "provenance": "spec Eq. 14 external parameter, value not given; with structural weights tau_E <= rho admits bridged paths, tau_E > rho direct paths only"},
+  "connectivity_families": {"value": ["therapeutic_indication", "off_label_use", "disease_manifestation"], "sensitivity_add": ["contraindication"]},
+  "comparison_policy": {
+    "note": "V_a = every eligible (K >= k_min) anchor CT of the listed comparison type, except a itself; chosen by clinical semantic type only, before and independently of any mapping or path search",
+    "by_anchor_semantic_type": {
+      "disease_or_condition": [{"anchor_type": "MedicationRequest:medication_requested", "reason": "therapeutic families (indication / off-label) relate a drug to a disease"},
+                               {"anchor_type": "Condition:encounter_diagnosis", "semantic_type": "clinical_finding", "reason": "disease manifestation relates a disease to a phenotype"}],
+      "clinical_finding": [{"anchor_type": "MedicationRequest:medication_requested", "reason": "DRG-PHE indication / off-label"},
+                           {"anchor_type": "Condition:encounter_diagnosis", "semantic_type": "disease_or_condition", "reason": "disease manifestation"}],
+      "medication_request": [{"anchor_type": "Condition:encounter_diagnosis", "reason": "therapeutic families relate the drug to recorded diseases and findings"}],
+      "medication_administration": [{"anchor_type": "Condition:encounter_diagnosis", "reason": "therapeutic families relate the drug to recorded diseases and findings"}]
+    },
+    "medication_comparisons_use": "MedicationRequest only: the same product recorded as request and administration is one clinical identity for comparison",
+    "no_policy": "clinical_procedure, identified_organism: no admissible OptimusKG relation family (no procedure or organism node type); C_KG unavailable"
+  },
+  "min_comparison_coverage": {"value": 0.2, "sensitivity": [0.1, 0.2, 0.3, 0.5], "provenance": "engineering: C_KG is reported unavailable when fewer than this fraction of V_a could be evaluated"},
+  "connectivity_value_for_score": "eq14_full_denominator (unevaluated comparisons count as not qualifying: a lower bound); evaluated-subset value reported separately",
+  "scoring": {"weights": "equal over available components (spec 4.2)", "normalization": "percentile rank within anchor type and evidence tier",
+              "tiers": "evidence_evaluated (C_KG available) and partial (C_KG unavailable) are ranked separately; only evidence_evaluated candidates are selected"},
+  "type_quota": {"default_k_t": 50, "sensitivity": [25, 50, 100, null], "provenance": "spec 4.2 k_t search-budget setting, value not given; engineering research setting"},
+  "empirical_relevance": {"status": "deferred", "reason": "optional in Eq. 18; not needed for Eq. 14 anchor connectivity; to be built with grouping"},
+  "query_relevance": {"status": "unavailable", "reason": "no representative eligibility query workload (Stage 4)"}
+}

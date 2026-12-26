@@ -1,0 +1,14 @@
+{
+  "name": "semgen2-motif-explorer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "export": "../.venv/bin/python export_data.py",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}

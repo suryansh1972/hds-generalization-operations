@@ -1,0 +1,78 @@
+{
+  "policy_id": "SEMGEN2-SEMANTIC-ELIGIBILITY",
+  "version": "1.0.0",
+  "purpose": "Assign each recorded concept a clinical semantic type from source semantics, then decide anchor eligibility from that type. Record validity, semantic identity, anchor eligibility and evidence-mapping availability are separate fields.",
+  "semantic_types": {
+    "disease_or_condition": "recorded disease, disorder, injury or pathological condition",
+    "clinical_finding": "recorded finding, sign or symptom",
+    "observable": "the identity of a measured or recorded observable (what was measured, not a finding)",
+    "identified_organism": "an organism recorded as identified in a microbiology result",
+    "laboratory_workflow_or_result_status": "a laboratory workflow state or bare result value recorded in an organism/result field",
+    "medication_request": "a recorded medication order",
+    "medication_administration": "an actual recorded administration of a drug or biologic",
+    "fluid_or_intake": "a fluid, intake or nutrition input event",
+    "clinical_procedure": "a clinical diagnostic, therapeutic or evaluation procedure",
+    "device_or_equipment_descriptor": "a code naming a device or equipment item (line, catheter, tube) rather than a procedure",
+    "administrative_or_workflow": "an administrative, communication or patient-movement event",
+    "medication_dispense_or_statement": "a dispense or medication statement (not in the spec 2.3 allow-list)",
+    "unresolved": "the semantic type cannot be established from the available sources"
+  },
+  "anchor_eligible_semantic_types": {
+    "class": "research_requires_approval",
+    "value": ["disease_or_condition", "clinical_finding", "identified_organism", "medication_request", "medication_administration", "clinical_procedure"],
+    "rationale": "Spec 4.1 seeds: conditions, distinctive drug exposures, procedures and clinical findings. Observables, fluid/intake inputs, device descriptors, workflow/status codes, administrative events and unresolved types are preserved but not seeds."
+  },
+  "umls_semantic_groups": {
+    "source": "NLM UMLS Semantic Groups (Bodenreider & McCray; SemGroups file, lhncbc.nlm.nih.gov/ii/tools/MetaMap/Docs/SemGroups_2018.txt), group DISO and PROC",
+    "DISO_disease": ["T019", "T020", "T037", "T046", "T047", "T048", "T049", "T050", "T190", "T191"],
+    "DISO_finding": ["T033", "T184"],
+    "PROC": ["T058", "T059", "T060", "T061", "T062", "T063", "T065"],
+    "rule": "A code's meaning is its preferred-term atom (ICD: PT; SNOMED CT: FN/PT; not suppressible). Condition: any DISO_disease TUI on that CUI -> disease_or_condition; else any DISO_finding TUI -> clinical_finding; else unresolved. ICD procedure: any PROC TUI -> clinical_procedure; else unresolved. No CUI -> unresolved."
+  },
+  "snomed_procedure_rule": {
+    "source": "SNOMED CT International RF2 20260201, active inferred is-a (116680003)",
+    "administrative_root": "14734007",
+    "procedure_root": "71388002",
+    "rule": "descendant of 14734007 |Administrative procedure| -> administrative_or_workflow; else descendant of 71388002 |Procedure| -> clinical_procedure; else unresolved"
+  },
+  "mimic_d_items_category": {
+    "source": "MIMIC-IV demo d_items (category, linksto), read by itemid. MIMIC-IV docs: 'category provides some information of the type of data the itemid corresponds to'; procedureevents 'Contains procedures for patients'; inputevents 'Input data for patients'.",
+    "procedureevents": {
+      "1-Intubation/Extubation": "clinical_procedure",
+      "2-Ventilation": "clinical_procedure",
+      "4-Procedures": "clinical_procedure",
+      "5-Imaging": "clinical_procedure",
+      "6-Cultures": "clinical_procedure",
+      "Dialysis": "clinical_procedure",
+      "GI/GU": "clinical_procedure",
+      "Access Lines - Invasive": "device_or_equipment_descriptor",
+      "Access Lines - Peripheral": "device_or_equipment_descriptor",
+      "3-Significant Events": "administrative_or_workflow",
+      "7-Communication": "administrative_or_workflow",
+      "Medications": "unresolved"
+    },
+    "inputevents": {
+      "Medications": "medication_administration",
+      "Antibiotics": "medication_administration",
+      "Blood Products/Colloids": "medication_administration",
+      "Fluids/Intake": "fluid_or_intake",
+      "Fluids - Other (Not In Use)": "fluid_or_intake",
+      "Nutrition - Enteral": "fluid_or_intake",
+      "Nutrition - Parenteral": "fluid_or_intake",
+      "Nutrition - Supplements": "fluid_or_intake"
+    },
+    "notes": "Access-line items name the device whose placement or dwell is documented (d_items param_type 'Processes'); they are classified as device descriptors, not excluded as invalid. Blood products/colloids are biologic or colloid administrations, grouped with medication administration."
+  },
+  "resource_defaults": {
+    "MedicationRequest": "medication_request",
+    "MedicationAdministration": "medication_administration",
+    "MedicationDispense": "medication_dispense_or_statement",
+    "MedicationStatement": "medication_dispense_or_statement",
+    "Observation": "observable",
+    "Observation:organism_identified": "identified_organism",
+    "note": "Hospital MedicationAdministration (eMAR) codes are pharmacy formulary products; the default applies unless a code-level source rule (d_items) gives a more specific type. Formulary IV fluids cannot be separated without a reviewed formulary classification (limitation)."
+  },
+  "condition_assertion": {
+    "rule": "verificationStatus absent -> assertion_status 'not_recorded' (never 'confirmed'); recorded values are kept verbatim; provisional/differential/unconfirmed -> suspected role (Stage 4 behaviour); refuted/entered-in-error -> invalid record"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "registry_id": "SEMGEN2-SEMANTIC-REGISTRY",
+  "version": "1.0.0",
+  "purpose": "Code-level semantic assertions that override a resource/profile default. An entry is allowed only with a documented source definition; it is never a list of undesirable anchors.",
+  "entries": [
+    {
+      "system": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-microbiology-organism",
+      "code": "90760",
+      "source_display": "CANCELLED",
+      "semantic_type": "laboratory_workflow_or_result_status",
+      "evidence": [
+        "Source code system definition: concept 90760 of mimic-microbiology-organism has display 'CANCELLED', a test workflow state, not an organism name.",
+        "MIMIC-IV microbiologyevents documentation (https://mimic.mit.edu/docs/iv/modules/hosp/microbiologyevents.html): org_name is 'The organism, if any, which grew when tested'; the same documentation records non-organism values in this item space ('itemid 90856 has a value of \"NEGATIVE\"').",
+        "Every recorded instance carries the result text 'No susceptibility data present' (17/17) and no organism-specific result."
+      ],
+      "review_status": "source_supported_pending_clinical_signoff"
+    },
+    {
+      "system": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-microbiology-organism",
+      "code": "90855",
+      "source_display": "POSITIVE",
+      "semantic_type": "laboratory_workflow_or_result_status",
+      "evidence": [
+        "Source code system definition: concept 90855 has display 'POSITIVE', a bare result value that names no organism.",
+        "MIMIC-IV microbiologyevents documentation: the adjacent concept 'itemid 90856 has a value of \"NEGATIVE\"', i.e. the 908xx item space holds result values."
+      ],
+      "review_status": "source_supported_pending_clinical_signoff"
+    },
+    {
+      "system": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-microbiology-organism",
+      "code": "90856",
+      "source_display": "NEGATIVE",
+      "semantic_type": "laboratory_workflow_or_result_status",
+      "evidence": ["MIMIC-IV microbiologyevents documentation: 'itemid 90856 has a value of \"NEGATIVE\"'. (Not present in the 100-patient demo; listed for completeness.)"],
+      "review_status": "source_supported_pending_clinical_signoff"
+    }
+  ]
+}

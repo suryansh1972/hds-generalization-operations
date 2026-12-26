@@ -1,0 +1,162 @@
+{
+  "config_id": "SEMGEN2-ANCHOR-CONFIG",
+  "version": "1.0.0",
+  "spec": "HDS Clinical Motif Mining Implementation Specification, Revision 2, sections 2.1-2.3, 4.1, 4.2 (Equations 11-15)",
+  "parameter_classes": {
+    "pdf_defined": "fixed by the specification text",
+    "engineering": "search budget or implementation choice; changes cost, not clinical meaning",
+    "research_requires_approval": "a methodological choice the PDF leaves open; must be reviewed before clinical use"
+  },
+  "context": {
+    "class": "research_requires_approval",
+    "context_id": "CTX-ANCHOR-RETRO-HISTORY-1",
+    "description": "Retrospective discovery over each patient's full available record history in the input bundles. A patient contributes at most one unit of support per anchor identity and role (Eq. 11), however many encounters or instances record it. Encounter bindings of every instance are preserved; this context does not authorise joining instances from different encounters into one clinical episode."
+  },
+  "k_min": {
+    "class": "research_requires_approval",
+    "value": 2,
+    "rationale": "Structural minimum for recurrence: a concept recorded in one patient cannot seed a pattern that recurs across patients. Chosen without reference to the observed support distribution. Not a privacy guarantee (spec 4.1).",
+    "sensitivity_values": [1, 2, 3, 5, 10]
+  },
+  "type_quota": {
+    "class": "engineering",
+    "default_k_t": null,
+    "per_type": {},
+    "rationale": "k_t is a search budget, not a per-patient target (spec 4.2). null = no cap: every eligible candidate is selected. While only support and informativeness are available the Eq. 15 score cannot discriminate within a type (see report), so any finite cap would be decided by the tie-break rather than by the score.",
+    "sensitivity_values": [5, 10, 25, 50, null]
+  },
+  "tie_break": {
+    "class": "engineering",
+    "order": ["score_desc", "support_desc", "anchor_key_asc"]
+  },
+  "normalization": {
+    "class": "pdf_defined",
+    "method": "percentile_rank_average_ties",
+    "formula": "(average rank among the type's eligible candidates, ascending, 1-based - 1) / (n - 1)",
+    "constant_component": "a component with one distinct value within a type carries no ranking information there: it is marked constant_within_type and excluded from that type's score (weights renormalised)"
+  },
+  "weights": {
+    "class": "pdf_defined",
+    "policy": "equal over available components, renormalised when a component is unavailable or constant (spec 4.2 first iteration)",
+    "components": ["informativeness", "support", "query_relevance", "evidence_connectivity"]
+  },
+  "query_workload": {
+    "class": "research_requires_approval",
+    "path": null,
+    "note": "No representative pharmaceutical/clinical eligibility query workload exists in the repository or data directories. Q_A (Eq. 13) is unavailable and omitted, never set to zero."
+  },
+  "evidence_connectivity": {
+    "class": "research_requires_approval",
+    "enabled": false,
+    "unavailable_reason": "No validated typed evidence relevance R_KG (Eq. 16) or path baseline R_path (Eq. 17) exists in semgen2: no reviewed canonical-CT -> OptimusKG mapping (mu), no admissible relation-type table R_{a,v}, no edge reliabilities w(e), decay rho, hub penalty, calibration or threshold tau_E, and no comparison-set policy V_a. C_KG (Eq. 14) is therefore unavailable, never set to zero."
+  },
+  "eligible_resource_types": {
+    "class": "research_requires_approval",
+    "value": ["Condition", "Procedure", "MedicationRequest", "MedicationAdministration", "DiagnosticReport", "Observation"],
+    "rationale": "The clinical resource types of the spec 2.3 initial allow-list. MedicationDispense and MedicationStatement are recorded and preserved but are not in that allow-list, so they are not anchor-eligible until approved."
+  },
+  "eligible_roles": {
+    "class": "research_requires_approval",
+    "value": ["encounter_diagnosis", "encounter_diagnosis_suspected", "problem_list_item", "problem_list_item_suspected", "condition_recorded", "condition_recorded_suspected",
+              "procedure_performed", "medication_requested", "medication_administered", "diagnostic_report", "organism_identified"],
+    "disabled_roles": {
+      "observable_recorded": "An observable identity names what was measured (e.g. a lab test), not a recorded clinical finding; spec 4.1 seeds are conditions, drug exposures, procedures and clinical findings. Its findings exist only as Stage 2/3 abstractions, which are not approved anchor identities.",
+      "medication_dispensed": "resource type not in the spec 2.3 allow-list",
+      "medication_statement": "resource type not in the spec 2.3 allow-list"
+    }
+  },
+  "roles": {
+    "class": "research_requires_approval",
+    "condition_category_role": {"encounter-diagnosis": "encounter_diagnosis", "problem-list-item": "problem_list_item"},
+    "condition_default_role": "condition_recorded",
+    "condition_suspected_verification": ["provisional", "differential", "unconfirmed"],
+    "observation_role_by_profile": {"mimic-observation-micro-org": "organism_identified"},
+    "observation_default_role": "observable_recorded",
+    "observation_role_semantic_type": {"organism_identified": "finding", "observable_recorded": "observable"}
+  },
+  "invalid_status": {
+    "class": "research_requires_approval",
+    "note": "FHIR status values that negate or void the recorded event. Everything else (including 'unknown' and 'stopped') remains a valid recorded instance, with its status preserved.",
+    "Condition.verificationStatus": ["refuted", "entered-in-error"],
+    "Condition.clinicalStatus": [],
+    "Procedure": ["not-done", "entered-in-error"],
+    "MedicationRequest": ["cancelled", "entered-in-error", "draft"],
+    "MedicationRequest.intent_allowed": ["order", "original-order", "reflex-order", "filler-order", "instance-order"],
+    "MedicationAdministration": ["not-done", "entered-in-error"],
+    "MedicationDispense": ["cancelled", "declined", "entered-in-error"],
+    "MedicationStatement": ["not-taken", "entered-in-error"],
+    "Observation": ["cancelled", "entered-in-error"],
+    "DiagnosticReport": ["cancelled", "entered-in-error"]
+  },
+  "administrative_categories": {
+    "class": "research_requires_approval",
+    "note": "Procedure.category codes whose documented meaning is administrative (staff communication, patient movement between locations), not a clinical procedure. A category-level policy on recorded resource semantics; never a list of anchor labels.",
+    "Procedure": {
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-procedure-category": ["Communication", "Significant Events"]
+    }
+  },
+  "identity_system_priority": {
+    "class": "engineering",
+    "note": "The fixed, non-lifted anchor identity is one source coding: the first of the resource's source codings (record + HDS replaced-codings, and for a referenced Medication its identifiers) whose system appears earliest here; otherwise the lexicographically first. All other source codings are kept as aliases. No equivalence across systems is asserted.",
+    "value": [
+      "http://hl7.org/fhir/sid/icd-10-cm",
+      "http://hl7.org/fhir/sid/icd-9-cm",
+      "http://www.cms.gov/Medicare/Coding/ICD10",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-diagnosis-icd10",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-diagnosis-icd9",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-procedure-icd10",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-procedure-icd9",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-items",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-icu",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-formulary-drug-cd",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-poe-iv",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-name",
+      "http://snomed.info/sct",
+      "http://loinc.org",
+      "http://hl7.org/fhir/sid/ndc",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-ndc",
+      "http://www.nlm.nih.gov/research/umls/rxnorm",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-gsn",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-etc",
+      "http://mimic.mit.edu/fhir/mimic/identifier/medication-mix"
+    ]
+  },
+  "medication_identifier_systems": {
+    "class": "engineering",
+    "note": "Medication.identifier systems that name the product (read as source codings of a referenced Medication).",
+    "value": [
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-formulary-drug-cd",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-name",
+      "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-medication-ndc",
+      "http://mimic.mit.edu/fhir/mimic/identifier/medication-mix"
+    ]
+  },
+  "reference_allow_list": {
+    "class": "pdf_defined",
+    "source": "spec 2.3 initial allow-list; edges are the recorded reference paths only",
+    "value": {
+      "Condition": ["subject", "encounter", "evidence.detail", "stage.assessment"],
+      "Observation": ["subject", "encounter", "focus", "hasMember", "derivedFrom", "basedOn"],
+      "Procedure": ["subject", "encounter", "reasonReference", "basedOn", "partOf", "report"],
+      "MedicationRequest": ["subject", "encounter", "reasonReference", "medicationReference"],
+      "MedicationAdministration": ["subject", "context", "request", "reasonReference", "medicationReference"],
+      "DiagnosticReport": ["subject", "encounter", "result", "basedOn", "specimen"],
+      "Encounter": ["subject", "diagnosis.condition", "partOf"]
+    }
+  },
+  "encounter_reference_path": {
+    "class": "pdf_defined",
+    "value": {"Condition": "encounter", "Procedure": "encounter", "MedicationRequest": "encounter", "DiagnosticReport": "encounter",
+              "MedicationAdministration": "context", "MedicationDispense": "context", "MedicationStatement": "context", "Observation": "encounter"}
+  },
+  "connector_types": {
+    "class": "pdf_defined",
+    "value": ["Patient", "Encounter"],
+    "note": "structural connectors (spec 2.3, 4.1); never clinical anchors"
+  },
+  "non_event_types": {
+    "class": "engineering",
+    "value": ["Medication", "Specimen", "Organization", "Location"],
+    "note": "definitions or materials referenced by events; read for identity or context, never concept instances"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "semgen2-default",
+  "description": "Stage 1 -> 7.1 with the approved configurations (evidence v3, motif v2 / configuration F).",
+  "plugins": [],
+  "stages": [
+    {"stage": "observations", "dir": "stage1", "params": {"original_crosscheck": true, "expected": "docs/audit_expected_2026-12-26.json"}},
+    {"stage": "vertical", "dir": "stage2"},
+    {"stage": "temporal", "dir": "stage3"},
+    {"stage": "anchors", "dir": "stage4", "params": {"anchor_config": "anchor_config_v1.json"}},
+    {"stage": "anchor_correction", "dir": "stage4_corrected"},
+    {"stage": "evidence", "dir": "stage5"},
+    {"stage": "evidence_final", "dir": "stage5_final", "params": {"evidence_config": "evidence_config_v3.json"}},
+    {"stage": "motifs", "dir": "stage6", "params": {"motif_config": "motif_config_v2.json"}},
+    {"stage": "physio", "dir": "stage7"},
+    {"stage": "anchor_profiles", "dir": "stage7_1"}
+  ]
+}

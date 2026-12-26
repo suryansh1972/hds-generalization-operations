@@ -1,0 +1,250 @@
+{
+  "registry_id": "semgen2-typed-relation-registry",
+  "version": "1.1.0",
+  "graph": "OptimusKG 3.2 (doi:10.7910/DVN/IYNGEV), edges.parquet / nodes.parquet",
+  "purpose": "Admissible typed OptimusKG evidence for clinical relevance R_KG(a, v) (spec Section 4.3, Eq. 17). Evidence store only: nothing here becomes a patient FHIR edge (spec Section 2.3).",
+  "edge_semantics_source": [
+    "OptimusKG skills/optimuskg/reference/graph-schema.md (label, relation, undirected columns)",
+    "OptimusKG optimuskg/pipelines/silver/nodes/edges/drug_disease.py: one edge per node pair; relation_assertions keeps every source's own statement; the edge 'relation' is a collapsed value",
+    "OptimusKG optimuskg/pipelines/silver/nodes/constants.py MUTUALLY_EXCLUSIVE_RELATIONS: {INDICATION, CONTRAINDICATION, OFF_LABEL_USE} and {PHENOTYPE_PRESENT, PHENOTYPE_ABSENT}; relation_conflict=true when two members of a group are asserted",
+    "OptimusKG optimuskg/pipelines/silver/nodes/edges/disease_phenotype.py: relation PHENOTYPE_PRESENT unless qualifier_not, else PHENOTYPE_ABSENT",
+    "Inspected 3.2 data: PARENT rows run from the parent to the child (HP_0000001 All -> HP_0000005; EFO_0000400 diabetes mellitus -> MONDO_0005148)"
+  ],
+  "families": {
+    "therapeutic_indication": {
+      "meaning": "approved indication: a DrugCentral label indication, or an Open Targets (ChEMBL) indication whose highest clinical-trial phase is 4 (ChEMBL: phase 4 = approved for that indication)",
+      "edges": [
+        {
+          "label": "DRG-DIS",
+          "assertion": "INDICATION"
+        },
+        {
+          "label": "DRG-PHE",
+          "assertion": "INDICATION"
+        }
+      ],
+      "from_type": "DRG",
+      "to_types": [
+        "DIS",
+        "PHE"
+      ],
+      "counts_for_connectivity": true,
+      "target_bridge": "parent_of_target"
+    },
+    "investigational_indication": {
+      "meaning": "Open Targets (ChEMBL) drug-indication from clinical trials with highest phase < 4 (0.5, 1, 2, 3 or -1 unknown); cites NCT trials; includes comparator/placebo-arm drugs (e.g. sodium chloride -> essential hypertension, phase 1, NCT01523067)",
+      "edges": [
+        {
+          "label": "DRG-DIS",
+          "assertion": "INDICATION",
+          "condition": "no DrugCentral INDICATION and highest_clinical_trial_phase != 4"
+        }
+      ],
+      "from_type": "DRG",
+      "to_types": [
+        "DIS",
+        "PHE"
+      ],
+      "counts_for_connectivity": false,
+      "target_bridge": "parent_of_target",
+      "note": "investigational use is not established therapeutic relevance; stored, not counted"
+    },
+    "off_label_use": {
+      "meaning": "DrugCentral off-label use: therapeutic use outside the label",
+      "edges": [
+        {
+          "label": "DRG-DIS",
+          "assertion": "OFF_LABEL_USE"
+        },
+        {
+          "label": "DRG-PHE",
+          "assertion": "OFF_LABEL_USE"
+        }
+      ],
+      "from_type": "DRG",
+      "to_types": [
+        "DIS",
+        "PHE"
+      ],
+      "counts_for_connectivity": true,
+      "target_bridge": "parent_of_target"
+    },
+    "contraindication": {
+      "meaning": "DrugCentral contraindication: a safety relationship, not treatment relevance",
+      "edges": [
+        {
+          "label": "DRG-DIS",
+          "assertion": "CONTRAINDICATION"
+        },
+        {
+          "label": "DRG-PHE",
+          "assertion": "CONTRAINDICATION"
+        }
+      ],
+      "from_type": "DRG",
+      "to_types": [
+        "DIS",
+        "PHE"
+      ],
+      "counts_for_connectivity": false,
+      "target_bridge": "parent_of_target",
+      "note": "retrieved and stored as evidence; excluded from C_KG by default (configurable) because a contraindication is not the 'clinically connected' relevance Eq. 14 ranks seeds by"
+    },
+    "adverse_drug_reaction": {
+      "meaning": "OnSIDES adverse drug reaction (drug label adverse event)",
+      "edges": [
+        {
+          "label": "DRG-PHE",
+          "assertion": "ADVERSE_DRUG_REACTION"
+        }
+      ],
+      "from_type": "DRG",
+      "to_types": [
+        "PHE"
+      ],
+      "counts_for_connectivity": false,
+      "target_bridge": null,
+      "note": "never treatment relevance; in 3.2 every such edge runs from an RXNORM: drug node to a meddra: phenotype node, neither of which any Stage 4.1 mapping reaches"
+    },
+    "disease_manifestation": {
+      "meaning": "HPO annotation: the phenotype is present in the disease (curated or electronically inferred)",
+      "edges": [
+        {
+          "label": "DIS-PHE",
+          "relation": "PHENOTYPE_PRESENT"
+        }
+      ],
+      "from_type": "DIS",
+      "to_types": [
+        "PHE"
+      ],
+      "counts_for_connectivity": true,
+      "target_bridge": "child_of_target",
+      "reject": [
+        "qualifier_not is true",
+        "every stated frequency is zero (n/m with n = 0, or HP:0040285 Excluded)"
+      ]
+    },
+    "ontological_subsumption": {
+      "meaning": "direct is-a between two disease or two phenotype nodes",
+      "edges": [
+        {
+          "label": "DIS-DIS",
+          "relation": "PARENT"
+        },
+        {
+          "label": "PHE-PHE",
+          "relation": "PARENT"
+        }
+      ],
+      "from_type": "same",
+      "to_types": [
+        "same"
+      ],
+      "counts_for_connectivity": false,
+      "target_bridge": null,
+      "note": "hierarchy, not clinical evidence; retrieved for inspection only"
+    }
+  },
+  "target_bridges": {
+    "parent_of_target": "one PARENT step from the asserted node X' to the mapped target X (X is a direct child of X'): an indication or contraindication stated for a disease class is carried to its direct subclass",
+    "child_of_target": "one PARENT step from the mapped target X to the asserted node X' (X' is a direct child of X): HPO true-path rule, an annotation to a specific phenotype holds for its direct parent"
+  },
+  "edge_admission": {
+    "relation_conflict_true": "rejected for every family (the graph itself flags mutually exclusive assertions on the node pair)",
+    "family_from_assertions": "a drug edge belongs to a family when a source assertion in relation_assertions states that relation; the collapsed 'relation' label alone is never read as a source's statement",
+    "endpoint_types": "from/to node labels must match the family's endpoint types (some 3.2 DIS-DIS PARENT rows start at PHE nodes: rejected)"
+  },
+  "semantic_pairs": [
+    {
+      "types": [
+        "medication_request",
+        "disease_or_condition"
+      ],
+      "families": [
+        "therapeutic_indication",
+        "investigational_indication",
+        "off_label_use",
+        "contraindication",
+        "adverse_drug_reaction"
+      ]
+    },
+    {
+      "types": [
+        "medication_request",
+        "clinical_finding"
+      ],
+      "families": [
+        "therapeutic_indication",
+        "investigational_indication",
+        "off_label_use",
+        "contraindication",
+        "adverse_drug_reaction"
+      ]
+    },
+    {
+      "types": [
+        "medication_administration",
+        "disease_or_condition"
+      ],
+      "families": [
+        "therapeutic_indication",
+        "investigational_indication",
+        "off_label_use",
+        "contraindication",
+        "adverse_drug_reaction"
+      ]
+    },
+    {
+      "types": [
+        "medication_administration",
+        "clinical_finding"
+      ],
+      "families": [
+        "therapeutic_indication",
+        "investigational_indication",
+        "off_label_use",
+        "contraindication",
+        "adverse_drug_reaction"
+      ]
+    },
+    {
+      "types": [
+        "disease_or_condition",
+        "clinical_finding"
+      ],
+      "families": [
+        "disease_manifestation",
+        "ontological_subsumption"
+      ]
+    },
+    {
+      "types": [
+        "disease_or_condition",
+        "disease_or_condition"
+      ],
+      "families": [
+        "disease_manifestation",
+        "ontological_subsumption"
+      ]
+    },
+    {
+      "types": [
+        "clinical_finding",
+        "clinical_finding"
+      ],
+      "families": [
+        "disease_manifestation",
+        "ontological_subsumption"
+      ]
+    }
+  ],
+  "excluded_relation_families": {
+    "DRG-PHE ASSOCIATED_WITH (assertion ASSOCIATED_WITH only)": "nonspecific Open Targets drug-phenotype association derived from trial reporting; not indication, adverse effect or manifestation",
+    "DRG-GEN (TARGET, INHIBITOR, AGONIST, ...)": "mechanism; a drug-target-gene-disease chain would make a shared gene justify drug-disease relevance (forbidden); deferred",
+    "DIS-GEN / PHE-GEN ASSOCIATED_WITH": "gene association; high-degree nonspecific bridge between clinical concepts; excluded",
+    "GEN-GEN, PWY-*, BPO-*, CCO-*, MFN-*, ANA-*, EXP-*": "molecular, anatomical and exposure layers; no clinical endpoint for recorded CTs",
+    "DRG-DRG SYNERGISTIC_INTERACTION / PARENT": "drug-drug; no drug-drug comparison in the anchor comparison policy",
+    "DRG-BPO INDICATION": "biological-process endpoint, not a recorded clinical concept"
+  }
+}

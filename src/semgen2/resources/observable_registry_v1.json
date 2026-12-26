@@ -1,0 +1,210 @@
+{
+  "registry_id": "semgen2-observable-registry",
+  "version": "1.2.0",
+  "created": "2026-12-26",
+  "review_status": "draft: software-validated, pending clinical review",
+  "equation_8_elements": {
+    "U_units_and_conversions": "populated (accepted_units per observable; conversions table)",
+    "R_reference_intervals": "populated (recorded-range policy; curated external intervals)",
+    "V_absolute_buckets": "populated where an authoritative band definition exists",
+    "tau_change_threshold": "Stage 3: temporal.change_rules (1 clinically sourced rule); temporal.trend_thresholds empty (no sourced slope threshold)",
+    "g_max_gap": "Stage 3: only inside persistence/interpolation rules; none sourced, so empty",
+    "m_min_samples": "Stage 3: computational minimums (mathematical prerequisites) in temporal.computational_rules; no clinical minimums sourced",
+    "W_lookback_windows": "Stage 3: temporal.contexts (encounter retrospective); the 48 h interval of the KDIGO change rule",
+    "T_temporal_pattern_rules": "Stage 3: temporal.patterns (single-observable observed transitions, computational definitions)"
+  },
+
+  "sources": {
+    "SRC-FHIR-RECORDED": {"title": "Observation.referenceRange recorded on the patient's own FHIR Observation", "kind": "population_reference_interval", "tier": "fhir_recorded", "access": "patient_record"},
+    "SRC-MIMIC-DITEMS": {"title": "MIMIC-IV Clinical Database Demo v2.2, icu/d_items.csv.gz", "url": "https://physionet.org/files/mimic-iv-demo/2.2/icu/d_items.csv.gz", "sha256": "1690467a822345226a041c1149237c418aa60098c6b699fb4cef64d73588a01f", "retrieved": "2026-12-26", "kind": "terminology_definition", "access": "direct_download", "licence": "ODbL"},
+    "SRC-MIMIC-DLABITEMS": {"title": "MIMIC-IV Clinical Database Demo v2.2, hosp/d_labitems.csv.gz", "url": "https://physionet.org/files/mimic-iv-demo/2.2/hosp/d_labitems.csv.gz", "sha256": "72ea5f020469fd24543bd98ab3bd0a4f645a5a4b7802d9d52af20d736f9d76db", "retrieved": "2026-12-26", "kind": "terminology_definition", "access": "direct_download", "licence": "ODbL"},
+    "SRC-MIMIC-ED-VITALSIGN": {"title": "MIMIC-IV-ED documentation: vitalsign table", "url": "https://mimic.mit.edu/docs/iv/modules/ed/vitalsign", "retrieved": "2026-12-26", "kind": "terminology_definition", "access": "direct_fetch", "excerpt": "temperature: The patient's temperature in degrees Farenheit. Some temperatures may be incorrectly documented as Celsius. heartrate: The patient's heart rate in beats per minute. resprate: The patient's respiratory rate in breaths per minute. o2sat: The patient's oxygen saturation measured as a percentage. sbp, dbp: ... measured in millimetres of mercury (mmHg)."},
+    "SRC-MAYO-HANDBOOK-2026": {"title": "Mayo Clinic Laboratories, Rochester 2026 Interpretive Handbook (current as of 3 Nov 2026), codified in refrange-master/data/refrange.sqlite", "setting": "SEMGEN_REFRANGE_DB", "sha256": "3edbad893eaca3825a3f161cf7c0b60df4026ff17f32ebf14d3c3a7fa4b4a107", "retrieved": "2026-12-26", "kind": "population_reference_interval", "tier": "mayo", "access": "local_codified_copy (user-provided); each applied row keeps pdf_page and raw source line", "licence": "Mayo Foundation; personal noncommercial use; not redistributed"},
+    "SRC-AHA-RESTING-HR": {"title": "American Heart Association, Target Heart Rates Chart (last reviewed 12 Aug 2024)", "url": "https://www.heart.org/en/healthy-living/fitness/fitness-basics/target-heart-rates", "retrieved": "2026-12-26", "kind": "population_reference_interval", "tier": "other_authoritative", "access": "direct_fetch", "excerpt": "For most adults, a resting heart rate between 60 and 100 beats per minute is normal."},
+    "SRC-RCP-NEWS2-2017": {"title": "Royal College of Physicians, National Early Warning Score (NEWS) 2, Chart 1: The NEWS scoring system (2017)", "url": "https://www.rcp.ac.uk/media/alxev00t/news2-chart-1_the-news-scoring-system_0_0.pdf", "companion_url": "https://www.rcp.ac.uk/media/a4ibkkbf/news2-final-report_0_0.pdf", "retrieved": "2026-12-26", "kind": "clinical_score_definition", "tier": "other_authoritative", "access": "pdf_text_extracted", "excerpt": "The NEWS should not be used in children (ie aged <16 years) or in women who are pregnant ... routine clinical assessment of all adult patients (aged 16 years or more)"},
+    "SRC-WHO-HB-2024": {"title": "WHO. Guideline on haemoglobin cutoffs to define anaemia in individuals and populations. Geneva: WHO; 2024. ISBN 978-92-4-008854-2. Table 3", "url": "https://www.who.int/publications-detail-redirect/9789240088542", "copy_used": "https://files.givewell.org/files/DWDA%202009/WEHI/WHO%20Guideline%20on%20haemoglobin%20cutoffs%20to%20define%20anaemia.pdf", "retrieved": "2026-12-26", "kind": "diagnostic_threshold", "tier": "other_authoritative", "access": "pdf_text_extracted (third-party host; WHO IRIS refused automated fetch)", "excerpt": "Adults, 15-65, years men: >=130 | 110-129 | 80-109 | <80 g/L; Adults, 15-65 years, nonpregnant women: >=120 | 110-119 | 80-109 | <80. Normative statements 2.a.1/2.a.2: haemoglobin should be adjusted for elevation of residence and for smoking."},
+    "SRC-SESSLER-2002": {"title": "Sessler CN et al. The Richmond Agitation-Sedation Scale. Am J Respir Crit Care Med 2002;166:1338-44. doi:10.1164/rccm.2107138", "kind": "clinical_score_definition", "access": "bibliographic (scale +4 combative to -5 unarousable confirmed via search)"},
+    "SRC-TEASDALE-1974": {"title": "Teasdale G, Jennett B. Assessment of coma and impaired consciousness. Lancet 1974;2:81-4 (motor 1-6 as in current GCS)", "kind": "clinical_score_definition", "access": "standard reference, not fetched"},
+    "SRC-KDIGO-AKI-2012": {"title": "KDIGO Clinical Practice Guideline for Acute Kidney Injury. Kidney Int Suppl 2012;2(1):1-138. Recommendation 2.1.1", "url": "https://kdigo.org/wp-content/uploads/2016/10/KDIGO-2012-AKI-Guideline-English.pdf", "sha256": "20db2b44ea228cd1006ea9f867ee8d830663fae04c7f1ac3d24aaab7388ed1ad", "retrieved": "2026-12-26", "kind": "clinical_change_criterion", "tier": "other_authoritative", "access": "pdf_text_extracted (PDF page 22; journal page 19)", "excerpt": "2.1.1: AKI is defined as any of the following (Not Graded): Increase in SCr by >=0.3 mg/dl (>=26.5 umol/l) within 48 hours; or Increase in SCr to >=1.5 times baseline, which is known or presumed to have occurred within the prior 7 days; or Urine volume <0.5 ml/kg/h for 6 hours."},
+    "SRC-MIMIC-CODE-KDIGO": {"title": "MIT-LCP mimic-code, MIMIC-IV concepts organfailure/kdigo_creatinine.sql and kdigo_stages.sql", "url": "https://raw.githubusercontent.com/MIT-LCP/mimic-code/main/mimic-iv/concepts/organfailure/kdigo_creatinine.sql", "companion_url": "https://raw.githubusercontent.com/MIT-LCP/mimic-code/main/mimic-iv/concepts/organfailure/kdigo_stages.sql", "retrieved": "2026-12-26", "kind": "existing_mimic_derived_concept", "access": "direct_fetch", "excerpt": "creatinine itemid 50912 (hosp.labevents); creat_low_past_48hr = MIN(creat) over earlier charttimes (cr48.charttime < cr.charttime AND >= charttime - 48 HOUR); stage criterion: cr.creat >= (cr.creat_low_past_48hr + 0.3)"},
+    "SRC-UCUM": {"title": "Unified Code for Units of Measure (UCUM)", "url": "https://ucum.org/ucum", "kind": "unit_definition", "access": "standard reference"}
+  },
+
+  "measurement_context_sources": {
+    "resting_state": {"sources": [], "note": "No recorded element of the MIMIC FHIR export establishes that a heart-rate measurement was taken at rest (no position, activity or resting-status observation is linked to vital signs). A rule that requires resting state therefore never applies to these data."}
+  },
+
+  "conversions": [
+    {"conversion_id": "CONV-DEGF-CEL", "from_ucum": "[degF]", "to_ucum": "Cel", "factor": 0.5555555555555556, "pre_offset": -32.0, "source": "SRC-UCUM", "justification": "Cel = ([degF] - 32) x 5/9 (UCUM definitions of [degF] and Cel)", "scope": ["temperature"]},
+    {"conversion_id": "CONV-MEQ-MMOL-MONOVALENT", "from_ucum": "meq/L", "to_ucum": "mmol/L", "factor": 1.0, "pre_offset": 0.0, "source": "SRC-UCUM", "justification": "1 mEq = 1 mmol x |valence|; valid only for ions of valence 1 (Na+, K+, Cl-, HCO3-)", "scope": ["monovalent_ion"]},
+    {"conversion_id": "CONV-GDL-GL", "from_ucum": "g/dL", "to_ucum": "g/L", "factor": 10.0, "pre_offset": 0.0, "source": "SRC-UCUM", "justification": "1 g/dL = 10 g/L", "scope": ["mass_concentration"]}
+  ],
+
+  "dictionaries": {
+    "d_items": {"setting": "SEMGEN_MIMIC_DICT_DIR", "file": "d_items.csv.gz", "key": "itemid", "source": "SRC-MIMIC-DITEMS",
+                "code_systems": ["http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items", "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-items"]},
+    "d_labitems": {"setting": "SEMGEN_MIMIC_DICT_DIR", "file": "d_labitems.csv.gz", "key": "itemid", "source": "SRC-MIMIC-DLABITEMS",
+                   "code_systems": ["http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-labitems"]}
+  },
+
+  "semantic_rules": [
+    {"rule_id": "SEM-DITEMS-NUMERIC-1", "dictionary": "d_items", "field": "param_type", "values": ["Numeric", "Numeric with tag"], "semantics": "quantitative", "unit_required": true, "evidence": "d_items.param_type declares a numeric measurement; unit required as recorded"},
+    {"rule_id": "SEM-DITEMS-CHECKBOX-1", "dictionary": "d_items", "field": "param_type", "values": ["Checkbox"], "semantics": "encoded_categorical_state", "unit_required": false, "evidence": "d_items.param_type Checkbox: the number encodes a checked state, not a quantity"},
+    {"rule_id": "SEM-DITEMS-TEXT-1", "dictionary": "d_items", "field": "param_type", "values": ["Text"], "semantics": "unknown", "unit_required": false, "evidence": "d_items.param_type Text: a numeric value of a text item has no established measurement semantics unless curated"},
+    {"rule_id": "SEM-LAB-QTY-1", "category": "http://terminology.hl7.org/CodeSystem/observation-category|laboratory", "semantics": "quantitative", "unit_required": true, "evidence": "FHIR Observation.category laboratory with valueQuantity: a laboratory-reported quantity; unit required unless the observable is curated as dimensionless"}
+  ],
+
+  "recorded_range_policy": [
+    {"policy_id": "RRP-LAB-1", "category": "http://terminology.hl7.org/CodeSystem/observation-category|laboratory", "use": true, "evidence": "Laboratory-reported reference interval on the same result (FHIR referenceRange; absent type = normal range)"},
+    {"policy_id": "RRP-DITEMS-1", "dictionary": "d_items", "use": false, "reason": "recorded_range_not_population_interval", "evidence": "Stage 2 check: all 18,473 recorded ranges on d_items observations equal the item-level d_items lownormalvalue/highnormalvalue constants, which include device and alarm limits (e.g. tidal volume 299-750 mL, respiratory rate <=36)"}
+  ],
+  "recorded_range_default": {"use": false, "reason": "recorded_range_type_unestablished"},
+
+  "observables": [
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220045", "name": "Heart Rate (ICU)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|bpm", "ucum": "/min", "evidence": "d_items unitname bpm (beats per minute)"}], "unit_required": true,
+     "reference_intervals": [{"interval_id": "RI-AHA-HR-ADULT-1", "source": "SRC-AHA-RESTING-HR", "low": 60, "high": 100, "unit": "/min", "sidedness": "two_sided", "conditions": {"age_min_years": 18}, "required_measurement_context": ["resting_state"]}],
+     "bucket_sets": ["NEWS2-PULSE"]},
+    {"observable_key": "http://loinc.org|8867-4", "name": "Heart rate (ED)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-ED-VITALSIGN",
+     "accepted_units": [{"unit_key": "http://unitsofmeasure.org|/min", "ucum": "/min", "evidence": "UCUM coded"}], "unit_required": true,
+     "reference_intervals": [{"interval_id": "RI-AHA-HR-ADULT-1", "source": "SRC-AHA-RESTING-HR", "low": 60, "high": 100, "unit": "/min", "sidedness": "two_sided", "conditions": {"age_min_years": 18}, "required_measurement_context": ["resting_state"]}],
+     "bucket_sets": ["NEWS2-PULSE"]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220210", "name": "Respiratory Rate (ICU)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|insp/min", "ucum": "/min", "evidence": "d_items unitname insp/min (inspirations per minute)"}], "unit_required": true, "bucket_sets": ["NEWS2-RESP"]},
+    {"observable_key": "http://loinc.org|9279-1", "name": "Respiratory rate (ED)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-ED-VITALSIGN",
+     "accepted_units": [{"unit_key": "http://unitsofmeasure.org|/min", "ucum": "/min", "evidence": "UCUM coded"}], "unit_required": true, "bucket_sets": ["NEWS2-RESP"]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220277", "name": "O2 saturation pulse oximetry (ICU)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "method": "pulse_oximetry",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|%", "ucum": "%", "evidence": "d_items unitname %"}], "unit_required": true, "bucket_sets": ["NEWS2-SPO2-SCALE1"]},
+    {"observable_key": "http://loinc.org|2708-6", "name": "Oxygen saturation in arterial blood (ED, as coded)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-ED-VITALSIGN", "method": "unestablished (LOINC 2708-6 denotes arterial blood; the ED source does not state the method)",
+     "accepted_units": [{"unit_key": "http://unitsofmeasure.org|%", "ucum": "%", "evidence": "UCUM coded"}], "unit_required": true,
+     "excluded_bucket_sets": [{"set_id": "NEWS2-SPO2-SCALE1", "reason": "incompatible_method", "note": "NEWS2 SpO2 bands are defined for pulse oximetry; this observable is coded as arterial saturation"}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220179", "name": "Non-invasive BP systolic (ICU)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mmHg", "ucum": "mm[Hg]", "evidence": "d_items unitname mmHg"}], "unit_required": true, "bucket_sets": ["NEWS2-SBP"]},
+    {"observable_key": "http://loinc.org|8480-6", "name": "Systolic blood pressure (ED)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-ED-VITALSIGN",
+     "accepted_units": [{"unit_key": "http://unitsofmeasure.org|mm[Hg]", "ucum": "mm[Hg]", "evidence": "UCUM coded"}], "unit_required": true, "bucket_sets": ["NEWS2-SBP"]},
+    {"observable_key": "http://loinc.org|8462-4", "name": "Diastolic blood pressure (ED)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-ED-VITALSIGN",
+     "accepted_units": [{"unit_key": "http://unitsofmeasure.org|mm[Hg]", "ucum": "mm[Hg]", "evidence": "UCUM coded"}], "unit_required": true},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|223762", "name": "Temperature Celsius (ICU)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "conversion_scope": ["temperature"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|°C", "ucum": "Cel", "evidence": "d_items unitname °C"}], "unit_required": true, "bucket_sets": ["NEWS2-TEMP"]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|223761", "name": "Temperature Fahrenheit (ICU)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "conversion_scope": ["temperature"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|°F", "ucum": "[degF]", "evidence": "d_items unitname °F"}], "unit_required": true, "bucket_sets": ["NEWS2-TEMP"]},
+    {"observable_key": "http://loinc.org|8310-5", "name": "Body temperature (ED)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-ED-VITALSIGN",
+     "accepted_units": [{"unit_key": "http://unitsofmeasure.org|[degF]", "ucum": "[degF]", "evidence": "UCUM coded"}], "unit_required": true,
+     "unit_reliability": {"status": "documented_unreliable", "source": "SRC-MIMIC-ED-VITALSIGN", "note": "Source states some temperatures may be incorrectly documented as Celsius; the unit of an individual value cannot be verified"}},
+
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220645", "name": "Sodium (serum), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "serum", "conversion_scope": ["monovalent_ion"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mEq/L", "ucum": "meq/L", "evidence": "recorded unit mEq/L"}], "unit_required": true,
+     "mayo": [{"mnemonic": "NAS", "analyte": "Sodium", "specimen": "serum", "evidence": "d_items 220645 label 'Sodium (serum)', category Labs; Mayo NAS Sodium, Serum", "verification": {"status": "source_verified", "verified_date": "2026-12-26", "method": "range compared with the original Rochester 2026 Interpretive Handbook PDF page (not only the codified row)", "rows": [{"sex": "any", "age_text": "> or =1 year", "low_op": ">=", "low": 135.0, "high_op": "<=", "high": 145.0, "unit": "mmol/L", "pdf_page": 5095}], "specimen": "compatible: serum vs serum (d_items label 'Sodium (serum)')", "method_compatibility": "not determinable: neither the handbook entry nor the MIMIC record states the assay; no method restriction is stated by Mayo", "limitations": "Mayo population interval applied to results from a different laboratory (BIDMC); ICU-charted value transcribed from the laboratory result"}}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|227442", "name": "Potassium (serum), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "serum", "conversion_scope": ["monovalent_ion"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mEq/L", "ucum": "meq/L", "evidence": "recorded unit mEq/L"}], "unit_required": true,
+     "mayo": [{"mnemonic": "KS", "analyte": "Potassium", "specimen": "serum", "evidence": "d_items 227442 label 'Potassium (serum)', category Labs; Mayo KS Potassium, Serum", "verification": {"status": "source_verified", "verified_date": "2026-12-26", "method": "range compared with the original Rochester 2026 Interpretive Handbook PDF page (not only the codified row)", "rows": [{"sex": "any", "age_text": "> or =1 year", "low_op": ">=", "low": 3.6, "high_op": "<=", "high": 5.2, "unit": "mmol/L", "pdf_page": 4548}], "specimen": "compatible: serum vs serum (d_items label 'Potassium (serum)')", "method_compatibility": "not determinable: assay not stated on either side; no method restriction stated by Mayo", "limitations": "inter-laboratory interval transfer; hemolysis status not recorded"}}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|227464", "name": "Potassium (whole blood), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "whole_blood", "conversion_scope": ["monovalent_ion"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mEq/L", "ucum": "meq/L", "evidence": "recorded unit mEq/L"}], "unit_required": true,
+     "mayo": [{"mnemonic": "KS", "analyte": "Potassium", "specimen": "serum", "evidence": "candidate checked: Mayo KS is serum, item is whole blood"}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220602", "name": "Chloride (serum), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "serum", "conversion_scope": ["monovalent_ion"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mEq/L", "ucum": "meq/L", "evidence": "recorded unit mEq/L"}], "unit_required": true,
+     "mayo": [{"mnemonic": "CL", "analyte": "Chloride", "specimen": "serum", "evidence": "d_items 220602 label 'Chloride (serum)'; Mayo CL Chloride, Serum (no numeric rows in the codified dataset)"}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|227443", "name": "HCO3 (serum), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "serum", "conversion_scope": ["monovalent_ion"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mEq/L", "ucum": "meq/L", "evidence": "recorded unit mEq/L"}], "unit_required": true,
+     "mayo": [{"mnemonic": "HCO3", "analyte": "Bicarbonate", "specimen": "serum", "evidence": "d_items 227443 label 'HCO3 (serum)'; Mayo HCO3 Bicarbonate, Serum", "verification": {"status": "source_verified", "verified_date": "2026-12-26", "method": "range compared with the original Rochester 2026 Interpretive Handbook PDF page (not only the codified row)", "rows": [{"sex": "male", "age_text": "> or =18 years", "low_op": ">=", "low": 22.0, "high_op": "<=", "high": 29.0, "unit": "mmol/L", "pdf_page": 792}, {"sex": "female", "age_text": "> or =10 years", "low_op": ">=", "low": 22.0, "high_op": "<=", "high": 29.0, "unit": "mmol/L", "pdf_page": 792}], "specimen": "compatible: serum vs serum (d_items label 'HCO3 (serum)'; chemistry bicarbonate, not a blood-gas calculated value)", "method_compatibility": "compatible as stated: Mayo describes serum bicarbonate content; assay not stated on either side", "limitations": "inter-laboratory interval transfer"}}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220615", "name": "Creatinine (serum), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "serum",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mg/dL", "ucum": "mg/dL", "evidence": "recorded unit mg/dL"}], "unit_required": true,
+     "mayo": [{"mnemonic": "CRTS1", "analyte": "Creatinine", "specimen": "serum", "evidence": "d_items 220615 label 'Creatinine (serum)'; Mayo CRTS1 Creatinine (serum), sex- and age-specific", "verification": {"status": "source_verified", "verified_date": "2026-12-26", "method": "range compared with the original Rochester 2026 Interpretive Handbook PDF page (not only the codified row)", "rows": [{"sex": "male", "age_text": "> or =15 years", "low_op": ">=", "low": 0.74, "high_op": "<=", "high": 1.35, "unit": "mg/dL", "pdf_page": 1683}, {"sex": "female", "age_text": "> or =16 years", "low_op": ">=", "low": 0.59, "high_op": "<=", "high": 1.04, "unit": "mg/dL", "pdf_page": 1683}], "specimen": "compatible: serum vs serum (d_items label 'Creatinine (serum)')", "method_compatibility": "not determinable: handbook cites enzymatic, IDMS-traceable assays; the MIMIC assay is not recorded", "limitations": "inter-laboratory interval transfer; the eGFR row on the same page is a different analyte and is not used"}}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|225624", "name": "BUN, ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": null,
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mg/dL", "ucum": "mg/dL", "evidence": "recorded unit mg/dL"}], "unit_required": true,
+     "mayo": [{"mnemonic": "BUN", "analyte": "Blood Urea Nitrogen (BUN)", "specimen": "serum", "evidence": "candidate checked: d_items label 'BUN' states no specimen (serum/plasma vs whole-blood point-of-care not established)"}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220635", "name": "Magnesium, ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": null,
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mg/dL", "ucum": "mg/dL", "evidence": "recorded unit mg/dL"}], "unit_required": true,
+     "mayo": [{"mnemonic": "MGS", "analyte": "Magnesium", "specimen": "serum", "evidence": "candidate checked: d_items label 'Magnesium' states no specimen"}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220621", "name": "Glucose (serum), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "serum",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mg/dL", "ucum": "mg/dL", "evidence": "recorded unit mg/dL"}], "unit_required": true,
+     "mayo": [{"mnemonic": "GLURA", "analyte": "Glucose, Random", "specimen": "serum", "evidence": "d_items 220621 label 'Glucose (serum)'; Mayo GLURA Glucose, Random, Serum (random: no fasting condition required)", "verification": {"status": "source_verified", "verified_date": "2026-12-26", "method": "range compared with the original Rochester 2026 Interpretive Handbook PDF page (not only the codified row)", "rows": [{"sex": "any", "age_text": "> or =1 year", "low_op": ">=", "low": 70.0, "high_op": "<=", "high": 140.0, "unit": "mg/dL", "pdf_page": 2508}], "specimen": "compatible: serum vs serum (d_items label 'Glucose (serum)')", "method_compatibility": "compatible: a random (untimed) interval needs no fasting state; assay not stated on either side", "limitations": "inter-laboratory interval transfer; the interval is a population reference interval, not the diagnostic thresholds on the same page"}}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|226537", "name": "Glucose (whole blood), ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "whole_blood",
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mg/dL", "ucum": "mg/dL", "evidence": "recorded unit mg/dL"}], "unit_required": true,
+     "mayo": [{"mnemonic": "GLURA", "analyte": "Glucose, Random", "specimen": "serum", "evidence": "candidate checked: Mayo GLURA is serum, item is whole blood"}]},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|225664", "name": "Glucose finger stick, ICU-charted", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DITEMS", "specimen": "capillary_blood",
+     "accepted_units": [], "unit_required": true},
+
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-labitems|51237", "name": "INR(PT)", "semantics": "dimensionless_quantitative", "semantics_source": "SRC-MIMIC-DLABITEMS", "unit_required": false, "accepted_units": [], "note": "INR is a ratio (PT ratio raised to ISI): dimensionless by definition"},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-labitems|51498", "name": "Specific Gravity (urine)", "semantics": "dimensionless_quantitative", "semantics_source": "SRC-MIMIC-DLABITEMS", "unit_required": false, "accepted_units": [], "note": "ratio of densities: dimensionless by definition"},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-labitems|51626", "name": "Free Kappa/Free Lambda Ratio", "semantics": "dimensionless_quantitative", "semantics_source": "SRC-MIMIC-DLABITEMS", "unit_required": false, "accepted_units": [], "note": "ratio of two concentrations in the same unit: dimensionless"},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-labitems|51222", "name": "Hemoglobin (blood)", "semantics": "continuous_quantitative", "semantics_source": "SRC-MIMIC-DLABITEMS", "conversion_scope": ["mass_concentration"],
+     "accepted_units": [{"unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|g/dL", "ucum": "g/dL", "evidence": "recorded unit g/dL"}], "unit_required": true,
+     "bucket_sets": ["WHO2024-HB-MEN-15-65", "WHO2024-HB-WOMEN-15-65"]},
+
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|220739", "name": "GCS - Eye Opening", "semantics": "ordinal_score", "semantics_source": "SRC-TEASDALE-1974", "unit_required": false, "accepted_units": [], "value_domain": {"min": 1, "max": 4, "integer": true}},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|223900", "name": "GCS - Verbal Response", "semantics": "ordinal_score", "semantics_source": "SRC-TEASDALE-1974", "unit_required": false, "accepted_units": [], "value_domain": {"min": 1, "max": 5, "integer": true}},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|223901", "name": "GCS - Motor Response", "semantics": "ordinal_score", "semantics_source": "SRC-TEASDALE-1974", "unit_required": false, "accepted_units": [], "value_domain": {"min": 1, "max": 6, "integer": true}},
+    {"observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-chartevents-d-items|228096", "name": "Richmond-RAS Scale", "semantics": "ordinal_score", "semantics_source": "SRC-SESSLER-2002", "unit_required": false, "accepted_units": [], "value_domain": {"min": -5, "max": 4, "integer": true}}
+  ],
+
+  "bucket_sets": {
+    "NEWS2-PULSE": {"source": "SRC-RCP-NEWS2-2017", "threshold_kind": "clinical_score_band", "unit": "/min", "conditions": {"age_min_years": 16, "requires_not_pregnant": true},
+      "buckets": [{"label": "<=40", "min": null, "max": 41, "written_upper": 40}, {"label": "41-50", "min": 41, "max": 51, "written_upper": 50}, {"label": "51-90", "min": 51, "max": 91, "written_upper": 90}, {"label": "91-110", "min": 91, "max": 111, "written_upper": 110}, {"label": "111-130", "min": 111, "max": 131, "written_upper": 130}, {"label": ">=131", "min": 131, "max": null}]},
+    "NEWS2-RESP": {"source": "SRC-RCP-NEWS2-2017", "threshold_kind": "clinical_score_band", "unit": "/min", "conditions": {"age_min_years": 16, "requires_not_pregnant": true},
+      "buckets": [{"label": "<=8", "min": null, "max": 9, "written_upper": 8}, {"label": "9-11", "min": 9, "max": 12, "written_upper": 11}, {"label": "12-20", "min": 12, "max": 21, "written_upper": 20}, {"label": "21-24", "min": 21, "max": 25, "written_upper": 24}, {"label": ">=25", "min": 25, "max": null}]},
+    "NEWS2-SPO2-SCALE1": {"source": "SRC-RCP-NEWS2-2017", "threshold_kind": "clinical_score_band", "unit": "%", "method": "pulse_oximetry", "conditions": {"age_min_years": 16, "requires_not_pregnant": true}, "note": "Scale 1 bands; Scale 2 applies only to patients with a prescribed hypercapnic target (not recorded). Bands describe magnitude only.",
+      "buckets": [{"label": "<=91", "min": null, "max": 92, "written_upper": 91}, {"label": "92-93", "min": 92, "max": 94, "written_upper": 93}, {"label": "94-95", "min": 94, "max": 96, "written_upper": 95}, {"label": ">=96", "min": 96, "max": null}]},
+    "NEWS2-SBP": {"source": "SRC-RCP-NEWS2-2017", "threshold_kind": "clinical_score_band", "unit": "mm[Hg]", "conditions": {"age_min_years": 16, "requires_not_pregnant": true},
+      "buckets": [{"label": "<=90", "min": null, "max": 91, "written_upper": 90}, {"label": "91-100", "min": 91, "max": 101, "written_upper": 100}, {"label": "101-110", "min": 101, "max": 111, "written_upper": 110}, {"label": "111-219", "min": 111, "max": 220, "written_upper": 219}, {"label": ">=220", "min": 220, "max": null}]},
+    "NEWS2-TEMP": {"source": "SRC-RCP-NEWS2-2017", "threshold_kind": "clinical_score_band", "unit": "Cel", "conditions": {"age_min_years": 16, "requires_not_pregnant": true},
+      "buckets": [{"label": "<=35.0", "min": null, "max": 35.1, "written_upper": 35.0}, {"label": "35.1-36.0", "min": 35.1, "max": 36.1, "written_upper": 36.0}, {"label": "36.1-38.0", "min": 36.1, "max": 38.1, "written_upper": 38.0}, {"label": "38.1-39.0", "min": 38.1, "max": 39.1, "written_upper": 39.0}, {"label": ">=39.1", "min": 39.1, "max": null}]},
+    "WHO2024-HB-MEN-15-65": {"source": "SRC-WHO-HB-2024", "threshold_kind": "diagnostic_threshold", "unit": "g/L", "conditions": {"age_min_years": 15, "age_max_years": 65, "sex": ["male"], "requires_context": ["smoking_status", "residence_elevation"]},
+      "buckets": [{"label": "severe anaemia <80", "min": null, "max": 80}, {"label": "moderate anaemia 80-109", "min": 80, "max": 110, "written_upper": 109}, {"label": "mild anaemia 110-129", "min": 110, "max": 130, "written_upper": 129}, {"label": "no anaemia >=130", "min": 130, "max": null}]},
+    "WHO2024-HB-WOMEN-15-65": {"source": "SRC-WHO-HB-2024", "threshold_kind": "diagnostic_threshold", "unit": "g/L", "conditions": {"age_min_years": 15, "age_max_years": 65, "sex": ["female"], "requires_not_pregnant": true, "requires_context": ["smoking_status", "residence_elevation"]},
+      "buckets": [{"label": "severe anaemia <80", "min": null, "max": 80}, {"label": "moderate anaemia 80-109", "min": 80, "max": 110, "written_upper": 109}, {"label": "mild anaemia 110-119", "min": 110, "max": 120, "written_upper": 119}, {"label": "no anaemia >=120", "min": 120, "max": null}]}
+  },
+
+  "temporal": {
+    "version": "1.0.0",
+    "review_status": "draft: software-validated, pending clinical review",
+    "principle": "Only mechanisms whose parameters are sourced are given clinical meaning. Computational rules state mathematical prerequisites or descriptive definitions and carry no clinical interpretation. Missing rules leave the abstraction unsupported.",
+    "eligible_vertical_sources": {
+      "use": ["fhir_recorded", "other_authoritative"],
+      "excluded": {"mayo": "use of the Mayo-derived intervals for this purpose is not confirmed (licence: personal, noncommercial use only); Stage 2 artifacts keep them, Stage 3 treats those states as unknown"}
+    },
+    "contexts": {
+      "CTX-ENC-RETRO-1": {"kind": "encounter_retrospective", "reference_time": "Encounter.period.end of the series' own encounter",
+                          "window": "[Encounter.period.start, Encounter.period.end] inclusive", "use": "retrospective descriptive context; not an approved clinical window for every rule",
+                          "allowed_status": ["final", "amended", "corrected"], "availability_cutoff": "not applied (retrospective); Observation.issued is not used"}
+    },
+    "computational_rules": {
+      "SUM-DESC-1": {"kind": "descriptive_summary", "value_summaries_for": ["quantitative", "continuous_quantitative", "dimensionless_quantitative"],
+                     "order_summaries_for": ["ordinal_score"], "count_only_for": ["encoded_categorical_state", "unknown", "categorical"],
+                     "note": "censored values never enter minimum, maximum or slope; repeated timestamps are kept but count once as a distinct time"},
+      "TS-SLOPE-1": {"kind": "descriptive_slope", "estimator": "Theil-Sen (Eq. 10), exact over all pairs with t_j > t_k", "time_unit": "day", "min_distinct_times": 2,
+                     "semantics": ["quantitative", "continuous_quantitative", "dimensionless_quantitative"], "note": "2 distinct times is a mathematical prerequisite, not clinical sufficiency"},
+      "HZ-REPEATED-1": {"kind": "repeated_observed_state", "min_distinct_times": 2, "note": "descriptive: the same definitive state recorded at consecutive distinct times under one reference definition, with no unknown or conflicting time point between; does not assert continuity"},
+      "WV-WINDOW-STATE-1": {"kind": "window_vertical", "summaries": ["latest", "minimum", "maximum"], "note": "each summarised measurement keeps its own Stage 2 state; no state is re-derived"}
+    },
+    "change_rules": [
+      {"rule_id": "TR-KDIGO-SCR-RISE-48H-1", "rule_version": "1.0.0", "kind": "absolute_change_within_interval",
+       "observable_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-d-labitems|50912", "specimen_type_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-lab-fluid|Blood",
+       "unit_key": "http://mimic.mit.edu/fhir/mimic/CodeSystem/mimic-units|mg/dL", "semantics": "quantitative", "context": "CTX-ENC-RETRO-1",
+       "direction": "increase", "threshold": 0.3, "threshold_unit": "mg/dL", "interval_hours": 48,
+       "baseline": "minimum exact value at strictly earlier times within the previous 48 hours (as in SRC-MIMIC-CODE-KDIGO creat_low_past_48hr)",
+       "value_label": "rise_ge_0.3_mg_dl_within_48h", "source": "SRC-KDIGO-AKI-2012", "supporting_concept": "SRC-MIMIC-CODE-KDIGO",
+       "not_a_diagnosis": "Records that the KDIGO absolute serum-creatinine change criterion is met by recorded values. It is not an AKI label: KDIGO's other criteria, clinical context and alternative explanations are not assessed.",
+       "not_implemented": "the 1.5x-baseline-within-7-days criterion (baseline definition not established) and the urine-output criterion (body weight not recorded per measurement)",
+       "review_status": "draft: source-verified, pending clinical review"}
+    ],
+    "trend_thresholds": [],
+    "persistence_rules": [],
+    "interpolation_default": false,
+    "patterns": {
+      "PAT-NORM-TRANSITION-1": {"kind": "observed_consecutive_transition", "on": "normative_state", "states": ["below", "within", "above"], "ordered_pairs": "every pair of distinct states",
+                                "ordering": "consecutive distinct time points of one series", "max_separation": null, "requires": "both endpoints definitive under one reference definition; no unknown or conflicting time point between",
+                                "evidence": "directly observed", "interpretation": "the recorded state changed; no resolution, treatment effect or continuous course is implied"},
+      "PAT-MAG-TRANSITION-1": {"kind": "observed_consecutive_transition", "on": "magnitude_bucket", "ordering": "consecutive distinct time points of one series", "max_separation": null,
+                               "requires": "both endpoints in the same bucket set; no unknown or conflicting time point between", "evidence": "directly observed", "interpretation": "as above"}
+    },
+    "unsupported": {
+      "semantic_trend": "no observable has a sourced meaningful slope threshold; slopes are descriptive only (missing_trend_threshold)",
+      "persistence": "no observable has sourced minimum duration / maximum gap / continuity rules; repeated states are reported as repeated observations only",
+      "interpolation": "no sourced interpolation rule; mechanism implemented, inactive",
+      "lookback_windows": "no observable-specific lookback window is sourced beyond the KDIGO 48 h change interval"
+    }
+  },
+  "mayo_selection": {"category": "reference", "source_section": "reference_values", "condition": null, "confidence": ["high"],
+    "unit_map": {"mmol/L": "mmol/L", "mg/dL": "mg/dL", "g/dL": "g/dL"}}
+}

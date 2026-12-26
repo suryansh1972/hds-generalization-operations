@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Motifs</title>
+  </head>
+  <body>
+    <aside id="side">
+      <div class="brand">motifs</div>
+      <input id="q" placeholder="Search patient" autocomplete="off" />
+      <div class="seg" id="filter">
+        <button data-f="all" class="on">All</button>
+        <button data-f="physio">Physiology</button>
+        <button data-f="none">None</button>
+      </div>
+      <div id="list"></div>
+    </aside>
+    <main id="main"></main>
+    <div id="tip"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

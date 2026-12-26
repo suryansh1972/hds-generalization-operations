@@ -1,0 +1,186 @@
+{
+  "config_id": "semgen2-stage6-motifs-v2",
+  "version": "2.0.0",
+  "spec": "HDS Clinical Motif Mining Implementation Specification Rev. 2, sections 2.3, 4.3 (Eq. 18, 19), 4.4, 5, 6",
+  "structural_edges": {
+    "value": [
+      [
+        "Condition",
+        "encounter",
+        "Encounter"
+      ],
+      [
+        "MedicationRequest",
+        "encounter",
+        "Encounter"
+      ],
+      [
+        "Procedure",
+        "encounter",
+        "Encounter"
+      ],
+      [
+        "Observation",
+        "encounter",
+        "Encounter"
+      ],
+      [
+        "MedicationAdministration",
+        "context",
+        "Encounter"
+      ],
+      [
+        "MedicationAdministration",
+        "request",
+        "MedicationRequest"
+      ],
+      [
+        "Encounter",
+        "partOf",
+        "Encounter"
+      ]
+    ],
+    "excluded": "subject (Patient hub: never used to connect records); non-allow-listed Stage 4 paths (MedicationDispense.*, Observation.partOf, specimen, medicationReference to Medication: Medication is not a clinical member)",
+    "provenance": "spec 2.3 allow-list restricted to the references actually present in the 100 coded bundles (Stage 4 fhir_references)"
+  },
+  "documented_clinical_references": {
+    "value": [
+      [
+        "MedicationAdministration",
+        "request",
+        "MedicationRequest",
+        "order_administration"
+      ]
+    ],
+    "absent_in_data": [
+      "MedicationRequest.reasonReference",
+      "MedicationAdministration.reasonReference",
+      "Procedure.reasonReference",
+      "Condition.evidence.detail",
+      "Condition.stage.assessment",
+      "Encounter.diagnosis.condition"
+    ],
+    "semantics": "MedicationAdministration.request records that an administration fulfils an order; it is not a disease indication and not a therapeutic response"
+  },
+  "clinical_members": "instances of Stage 5 eligible anchor identities (context_items, item_source recorded_concept, instance_valid); Encounter = structural connector with zero clinical weight; lab Observations stay in the KBTA layer (spec 6), never structural members here",
+  "context": "root episode (Stage 1 encounters.root_id, built from recorded Encounter.partOf); records without encounter are preserved and never expanded",
+  "evidence": {
+    "kg_admitted": "Stage 5 final clinical_relevance_pairs with r_kg >= tau_E (counted families only: therapeutic_indication, off_label_use, disease_manifestation)",
+    "kg_evaluated_statuses": [
+      "applicable_evidence_found",
+      "no_admissible_path",
+      "contextual_evidence_only",
+      "evidence_blocked_by_policy"
+    ],
+    "comparison_policy": "Stage 5 comparison_policy_v2 by evidence role, symmetric closure; pairs sharing an exact KG endpoint are self-equivalent and excluded",
+    "empirical": "Stage 5 final empirical_relevance status supported (BH), concept-concept pairs only, definitional flags kept; exploratory output only"
+  },
+  "budgets": {
+    "max_radius": 4,
+    "max_roles": 6,
+    "max_branching": 5,
+    "max_candidate_evaluations": 5000,
+    "provenance": "computational budgets, not clinical thresholds: encounter trees are at most one partOf level deep, so radius 4 (instance-encounter-root-encounter-instance) reaches every record of a root episode; 6 roles keeps graphs small enough for exact canonicalisation; branching 5 retains the 5 best-supported 2-role subpatterns per seed"
+  },
+  "sensitivity": {
+    "max_radius": [
+      2,
+      4
+    ],
+    "max_roles": [
+      4,
+      6,
+      8
+    ]
+  },
+  "policies": {
+    "A_context_only": {
+      "admission": [
+        "context"
+      ],
+      "relevance_sources": "seed",
+      "secondary_anchors": false,
+      "rank": "path_length",
+      "production": false,
+      "note": "diagnostic comparator: every eligible co-recorded role within radius, no relevance filter"
+    },
+    "B_single_anchor_kg": {
+      "admission": [
+        "kg"
+      ],
+      "relevance_sources": "seed",
+      "secondary_anchors": false,
+      "rank": "seed_r_kg"
+    },
+    "C_multi_anchor_group": {
+      "admission": [
+        "kg"
+      ],
+      "relevance_sources": "anchors",
+      "secondary_anchors": true,
+      "rank": "group_compatibility"
+    },
+    "D_multi_anchor_group_documented": {
+      "admission": [
+        "kg",
+        "documented_reference"
+      ],
+      "relevance_sources": "anchors",
+      "secondary_anchors": true,
+      "rank": "group_compatibility",
+      "note": "experimental baseline: MedicationAdministration.request admits members (order fulfilment, not clinical relevance)"
+    },
+    "E_exploratory_empirical": {
+      "admission": [
+        "kg",
+        "documented_reference",
+        "empirical"
+      ],
+      "relevance_sources": "anchors",
+      "secondary_anchors": true,
+      "rank": "group_compatibility",
+      "exploratory": true,
+      "note": "only motifs containing an empirical-only member are output; never part of the primary set"
+    },
+    "F_corrected_clinical": {
+      "admission": [
+        "kg"
+      ],
+      "relevance_sources": "anchors",
+      "secondary_anchors": true,
+      "rank": "group_compatibility_effective",
+      "condition_group_safeguard": true,
+      "final": true,
+      "note": "primary clinical motifs (Stage 6.1): C foundation; membership only by admitted Stage 5 KG relevance to an anchor already in the group; a second distinct Condition additionally needs admitted condition-condition evidence with an existing Condition (insufficient_condition_group_evidence otherwise - not a negative clinical claim); ranking on evidence-unit (deduplicated) group compatibility; recorded request edges between admitted members are kept, request links leaving the motif are recorded as workflow provenance on the occurrence"
+    },
+    "F_workflow_supplement": {
+      "admission": [
+        "documented_reference"
+      ],
+      "relevance_sources": "anchors",
+      "secondary_anchors": false,
+      "rank": "path_length",
+      "workflow_only": true,
+      "production": false,
+      "note": "medication order-administration workflow groups (recorded MedicationAdministration.request only); separate supplement, excluded from primary clinical statistics"
+    }
+  },
+  "group_compatibility": {
+    "name": "coverage-aware binary-admission baseline (not calibrated Eq. 18/19)",
+    "relation_to_eq19": "Eq. 19 with w_u = 1 over distinct eligible member roles and R(u,v) replaced by the indicator 1[Stage 5 pair admitted]; summed over EVALUATED pairs it is admitted_fraction_evaluated, over ALL eligible pairs (unevaluated counted as not admitted) it is admitted_fraction_all_eligible; evidence_coverage = evaluated / eligible is reported beside both",
+    "rank_key": [
+      "admitted_fraction_all_eligible desc",
+      "evidence_coverage desc",
+      "admitted_pairs desc",
+      "path_length asc",
+      "role key asc"
+    ]
+  },
+  "supersedes": "semgen2-stage6-motifs-v1 (A-E retained unchanged as reproducible experimental baselines; D is no longer final)",
+  "stage6_1_corrections": {
+    "1_documented_reference": "MedicationAdministration.request is order fulfilment, never a primary membership admission (same- or cross-identity). Verified: no reasonReference / reasonCode / Condition.evidence / Condition.stage.assessment / Encounter.diagnosis / basedOn path exists in Stage 4 fhir_references; none is manufactured.",
+    "2_condition_group_safeguard": "adding a distinct Condition role to a group with >=1 Condition role requires an admitted Stage 5 condition-condition pair (counted families, r_kg >= tau_E) with at least one existing Condition; shared medication, encounter, KG endpoint, ontology ancestor or observation is never sufficient; no clique, no threshold; applies to secondary-anchor sources too",
+    "3_evidence_units": "group compatibility is also reported over evidence units: eligible role pairs whose sides carry identical Stage 5 validated endpoint sets (exact_identity / ingredient_level) and identical Stage 5 evidence (status, r_kg, families, path ids, direction) count once, in numerator and denominator; pairs with a side lacking validated endpoints stay separate (unresolved equivalence); Stage 5 KG evidence carries no route or formulation applicability, so none can be used",
+    "4_semantics": "eligibility is decided by comparison policy + self-equivalence only (never by evidence); unavailable stays unavailable; evaluated-not-admitted is not irrelevance"
+  }
+}

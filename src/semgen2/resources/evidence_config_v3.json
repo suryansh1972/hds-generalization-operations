@@ -1,0 +1,335 @@
+{
+  "config_id": "semgen2-stage5-evidence-corrected-v3",
+  "version": "3.0.0",
+  "ht_fallback_policy": {
+    "value": "corroborated_only",
+    "rule": "a canonical identity assigned through an ICD hierarchical term (HT) stays exact only when its CUI also contains an unsuppressed ICD9CM PT or SNOMEDCT_US FN/PT atom (independent synonymy); otherwise the source identity is retained",
+    "provenance": "engineering policy over UMLS 2026AB MRCONSO; requires review"
+  },
+  "mapping_admissibility": {
+    "admit_exact_identity": true,
+    "admit_ingredient_level": true,
+    "admit_broader": "retrieval_only: a verified one-step broader endpoint is kept as a separate retrieval identity; evidence reached through it is contextual (not scored) because relation-specific applicability of the transfer is not established; sensitivity: scored where the family's registry rule transfers parent evidence to the recorded concept (target_bridge parent_of_target, target side) within L and the hub cap",
+    "admit_narrower": false,
+    "multiple_exact_nodes_of_one_type": "ambiguous (no node of that type admitted)",
+    "exact_nodes_of_different_types": "each type admitted (DIS and PHE asserting the same CUI)",
+    "one_ingredient_several_drug_nodes": "ambiguous: the whole medication identity is not admitted",
+    "provenance": "engineering policy; spec 2.2 'exact mappings only for equivalence', Stage 5 prompt section 3.2",
+    "broader_transfer_scored": false
+  },
+  "path_search": {
+    "max_path_length": {
+      "value": 2,
+      "provenance": "engineering; K-Paths default max_length=3 is an upper reference; every admissible template in relation_registry_v1 has length <= 2"
+    },
+    "max_paths_per_pair": {
+      "value": 10,
+      "provenance": "K-Paths default max_paths=10"
+    },
+    "hub_max_children": {
+      "value": 25,
+      "sensitivity": [
+        10,
+        25,
+        50,
+        100
+      ],
+      "provenance": "engineering: an intermediate ontology class with more direct children than this is a generic grouping class and is not traversable; requires review"
+    },
+    "max_bridge_expansions_per_node": {
+      "value": 20000,
+      "provenance": "engineering computation budget per start node and family; exceeding it marks bridged search from that node incomplete"
+    },
+    "intermediate_node_types": [
+      "DIS",
+      "PHE"
+    ]
+  },
+  "edge_reliability": {
+    "mode": "structural",
+    "value": 1.0,
+    "note": "OptimusKG 3.2 carries no calibrated reliability for the admitted relations (DrugCentral / Open Targets indications: sources, trial phase; HPO annotations: evidence code, frequency). w(e) = 1 for every admitted edge: an explicitly unweighted structural baseline, not a validated evidence weight. Original evidence fields are preserved per edge."
+  },
+  "rho": {
+    "value": 0.5,
+    "sensitivity": [
+      0.25,
+      0.5,
+      1.0
+    ],
+    "provenance": "spec Eq. 17 requires 0 < rho <= 1, value not given; engineering: one subsumption bridge halves the path score"
+  },
+  "tau_E": {
+    "value": 0.5,
+    "sensitivity": [
+      0.25,
+      0.5,
+      1.0
+    ],
+    "provenance": "spec Eq. 14 external parameter, value not given; with structural weights tau_E <= rho admits bridged paths, tau_E > rho direct paths only"
+  },
+  "connectivity_families": {
+    "value": [
+      "therapeutic_indication",
+      "off_label_use",
+      "disease_manifestation"
+    ],
+    "sensitivity_add": [
+      "contraindication"
+    ]
+  },
+  "comparison_policy": {
+    "note": "V_a = every eligible (K >= k_min) anchor CT of the listed comparison type, except a itself; chosen by clinical semantic type only, before and independently of any mapping or path search",
+    "by_anchor_semantic_type": {
+      "disease_or_condition": [
+        {
+          "anchor_type": "MedicationRequest:medication_requested",
+          "reason": "therapeutic families (indication / off-label) relate a drug to a disease"
+        },
+        {
+          "anchor_type": "Condition:encounter_diagnosis",
+          "semantic_type": "clinical_finding",
+          "reason": "disease manifestation relates a disease to a phenotype"
+        }
+      ],
+      "clinical_finding": [
+        {
+          "anchor_type": "MedicationRequest:medication_requested",
+          "reason": "DRG-PHE indication / off-label"
+        },
+        {
+          "anchor_type": "Condition:encounter_diagnosis",
+          "semantic_type": "disease_or_condition",
+          "reason": "disease manifestation"
+        }
+      ],
+      "medication_request": [
+        {
+          "anchor_type": "Condition:encounter_diagnosis",
+          "reason": "therapeutic families relate the drug to recorded diseases and findings"
+        }
+      ],
+      "medication_administration": [
+        {
+          "anchor_type": "Condition:encounter_diagnosis",
+          "reason": "therapeutic families relate the drug to recorded diseases and findings"
+        }
+      ]
+    },
+    "medication_comparisons_use": "MedicationRequest only: the same product recorded as request and administration is one clinical identity for comparison",
+    "no_policy": "clinical_procedure, identified_organism: no admissible OptimusKG relation family (no procedure or organism node type); C_KG unavailable"
+  },
+  "min_comparison_coverage": {
+    "value": 0.2,
+    "sensitivity": [
+      0.1,
+      0.2,
+      0.3,
+      0.5
+    ],
+    "provenance": "engineering: C_KG is reported unavailable when fewer than this fraction of V_a could be evaluated"
+  },
+  "connectivity_value_for_score": "eq14_full_denominator (unevaluated comparisons count as not qualifying: a lower bound); evaluated-subset value reported separately",
+  "scoring": {
+    "weights": "equal over available components (spec 4.2)",
+    "normalization": "percentile rank within anchor type and evidence tier",
+    "tiers": "evidence_evaluated (C_KG available) and partial (C_KG unavailable) are ranked separately; only evidence_evaluated candidates are selected"
+  },
+  "type_quota": {
+    "default_k_t": 50,
+    "sensitivity": [
+      25,
+      50,
+      100,
+      null
+    ],
+    "provenance": "spec 4.2 k_t search-budget setting, value not given; engineering research setting"
+  },
+  "empirical_relevance": {
+    "status": "discovery_evidence_only",
+    "reference_context": "earliest-starting root episode (minimum encounter period_start; ties by root id) among the patient's root episodes that record at least one eligible item; outcome-independent",
+    "min_eligible_population": 20,
+    "min_joint_support": 5,
+    "support_sensitivity": [
+      3,
+      5,
+      10
+    ],
+    "near_universal_fraction": 0.9,
+    "fdr_q": 0.05,
+    "bootstrap_replicates": 200,
+    "bootstrap_seed": 20261227,
+    "smoothing": "Haldane-Anscombe +0.5 per cell",
+    "test": "one-sided Fisher exact; Benjamini-Hochberg (baseline) and Benjamini-Yekutieli (sensitivity) over the predefined family",
+    "r_emp": "max(0, NPMI on the smoothed table) for 'supported' associations only; otherwise unavailable",
+    "provenance": "thresholds fixed a priori (not tuned); spec Eq. 18 allows NPMI or smoothed lift with minimum support",
+    "hypothesis_family_v3": "Predefined before any joint count: all allowed comparison-type pairs (context.allowed_kind_pairs) of items each recorded in the reference contexts of >= min_joint_support patients of the pair's eligible population (observable-dependent items: patients whose reference context measured the observable with a known state), population >= min_eligible_population; near-universal marginals and definitional dependencies are excluded before testing; zero-joint pairs are tested (p = 1). BH over the family = discovery baseline (independence / PRDS assumption, not verified: hypotheses share items and patients); BY reported as the dependence-robust sensitivity. Joint support >= min_joint_support and bootstrap CI lower bound > 1 are applied after the correction. Thresholds unchanged from v2."
+  },
+  "query_relevance": {
+    "status": "unavailable",
+    "reason": "no representative eligibility query workload (Stage 4)"
+  },
+  "supersedes": "evidence_config_v2 (runs/stage5_corrected); v2 is kept unchanged so that run stays reproducible",
+  "mapping_corrections": {
+    "phe_and_dis_umls_xref": true,
+    "snomed_xref": true,
+    "broader_snomed_isa": true,
+    "broader_umls_sabs": [
+      "SNOMEDCT_US",
+      "ICD10CM",
+      "ICD9CM"
+    ],
+    "broader_max_steps": 1,
+    "accept_unverified_hds_medication_candidates": false,
+    "provenance": "Stage 5 investigation (runs/stage5_investigation, sections 1 and 7): Stage 4.1 read UMLS xrefs from DIS nodes only; exact = same CUI or same SNOMED concept (the existing exact rule); broader = one direct terminology parent"
+  },
+  "evidence_roles": {
+    "condition": "Condition with semantic type disease_or_condition or clinical_finding whose members are not all history/status/external-cause classification codes",
+    "history_or_status": "every member is an ICD-10-CM Z / V00-Y99 or ICD-9-CM V / E code: kept as a recorded anchor, never a manifestation or comparison",
+    "family_feasibility": "by KG endpoint type (DIS, PHE, DRG), not by UMLS semantic type",
+    "self_comparison": "two concepts sharing an exact KG endpoint are one identity and are not compared",
+    "clinical_role_classes_v3": {
+      "rule": "mapping_fix.clinical_role: ICD-10-CM chapter 20 / ICD-9-CM E -> external_cause; ICD-10-CM chapter 21 and ICD-9-CM V classified by the published 3-character category ranges (family history, personal history, status/contextual factor, encounter/administrative); categories mixing meanings (ICD-9-CM V50-V59, V58, V87) unresolved; SNOMED CT family-history / history / event hierarchies (where the code has a SNOMED CT equivalent) take precedence for other codes and must agree for supplementary codes; otherwise the Stage 4.1 semantic type",
+      "compared_classes": [
+        "current_condition",
+        "clinical_finding"
+      ],
+      "never_compared": [
+        "historical_condition",
+        "family_history",
+        "external_cause",
+        "clinical_status_or_contextual_factor",
+        "administrative_or_workflow",
+        "unresolved_clinical_role"
+      ],
+      "eligibility": "unchanged (Stage 4.1); classes only decide the KG comparison role"
+    }
+  },
+  "comparison_policy_v2": {
+    "by_role": {
+      "condition": [
+        {
+          "role": "medication_request"
+        },
+        {
+          "role": "condition"
+        }
+      ],
+      "medication_request": [
+        {
+          "role": "condition"
+        }
+      ],
+      "medication_administration": [
+        {
+          "role": "condition"
+        }
+      ]
+    },
+    "comparison_identity": "distinct evidence-endpoint set for mapped concepts (exact or ingredient endpoints), own anchor key otherwise; Eq. 14 numerator and denominator count identities",
+    "medication_comparisons_use": "MedicationRequest only (as v1)"
+  },
+  "evidence_admission": {
+    "manifestation_aspects": [
+      "P"
+    ],
+    "manifestation_source_applicability_admitted": [
+      "own_record_cited"
+    ],
+    "provenance": "HPO annotation aspects: P = phenotypic abnormality; C onset, I inheritance, M modifier, H frequency are not manifestations. Applicability: HPO annotates OMIM/ORPHA/DECIPHER records; an annotation citing another record, or literature-only on a node that is not such a record, was transferred from a different (often Mendelian) record. Requires clinical review.",
+    "applicability_v3_note": "Final correction: a PMID-only HPO annotation filed under a node that merely carries an OMIM/ORPHA/DECIPHER cross-reference cannot be traced to that node's own record (OptimusKG drops the annotated record id). Demonstrated: schizophrenia (MONDO_0005090, xrefs OMIM:181500, Orphanet:3140) -> 'Bipolar affective disorder' cites only PMID:28628109, an RBM12 familial-psychosis kindred study (a Mendelian record), frequency 4/26. Only annotations citing the node's own record are admitted to counted relevance; the rest stay non-counted evidence."
+  },
+  "context": {
+    "unit": "root episode of an explicitly resolved Encounter.partOf hierarchy (Stage 1 encounters.root_id); original encounter kept",
+    "allowed_kind_pairs": [
+      [
+        "condition",
+        "condition"
+      ],
+      [
+        "condition",
+        "medication_request"
+      ],
+      [
+        "condition",
+        "medication_administration"
+      ],
+      [
+        "condition",
+        "procedure"
+      ],
+      [
+        "condition",
+        "organism"
+      ],
+      [
+        "condition",
+        "kbta_feature"
+      ],
+      [
+        "medication_request",
+        "kbta_feature"
+      ],
+      [
+        "medication_administration",
+        "kbta_feature"
+      ]
+    ],
+    "excluded_kinds_reason": "medication-medication, procedure-procedure and feature-feature pairs are not evaluated (bounded comparison types)",
+    "kbta_feature_policy": {
+      "abstraction_types": [
+        "normative_state_at_latest",
+        "normative_state_at_min",
+        "normative_state_at_max",
+        "repeated_observed_normative",
+        "observed_normative_transition",
+        "meaningful_change"
+      ],
+      "state_abstractions_require_abnormal": [
+        "normative_state_at_latest",
+        "normative_state_at_min",
+        "normative_state_at_max",
+        "repeated_observed_normative"
+      ],
+      "abnormal_states": [
+        "above",
+        "below"
+      ],
+      "excluded": "magnitude buckets (value bins kept for later vertical structure); normal-only states"
+    }
+  },
+  "relevance_eq18": {
+    "alpha_kg": 0.5,
+    "beta_emp": 0.5,
+    "gamma_query": null,
+    "rule": "weighted mean over available components with weights renormalised; a missing component is omitted, never zero",
+    "status": "interface only: uncalibrated equal weights; not used for anchor selection or motif membership"
+  },
+  "selection_v2": {
+    "require_positive_c_kg": true,
+    "fill_unused_quota": false,
+    "tiers": [
+      "kg_supported",
+      "kg_contextual_only",
+      "kg_evaluated_zero",
+      "empirical_provisional",
+      "unresolved"
+    ],
+    "c_kg_for_score": "vocabulary-level Eq. 14 over deduplicated comparison identities (corrected roles); contextual connectivity reported separately"
+  },
+  "empirical_relevance_v1_note": "v1 marked empirical relevance deferred",
+  "final_correction": true,
+  "selection_v3": {
+    "connectivity_for_ranking": "contextual Eq. 14 research variant (c_kg_ctx): comparison identities co-recorded with the anchor in a patient root episode; vocabulary Eq. 14 kept as baseline columns",
+    "tiers": [
+      "kg_supported",
+      "kg_and_empirical_supported",
+      "empirical_provisional",
+      "unresolved_relevance"
+    ],
+    "kg_tier": "c_kg_ctx > 0, ranked by Eq. 15 (equal weights over available components; informativeness and support cancel exactly)",
+    "provisional_tier": "no qualifying contextual KG comparison and >= 1 supported empirical association; ranked separately by Eq. 15 with C_emp = supported / tested hypotheses; only into quota slots the KG tier leaves free",
+    "k_t": "maximum per type, never a target; unused slots stay empty",
+    "occurrences": "each selected occurrence carries its own root-episode evidence status; global support is never copied to an occurrence"
+  }
+}
